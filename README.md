@@ -100,7 +100,9 @@ npm run apk                 # phones: arm64-v8a + armeabi-v7a  -> build-output/K
 npm run apk -- x86_64       # emulator only; do not give this APK to anyone
 ```
 
-This reads the signing key from `~/.khata-signing/khata.env` and limits Gradle to 2 workers / 2 GB heap.
+This reads the signing key from `~/.khata-signing/khata.env`. For a 7 GB machine it runs Gradle with one
+worker inside a memory-capped systemd scope (`KHATA_BUILD_MEM`, default 2700M) and skips R8 minification
+(`KHATA_MINIFY=true` to match CI, which minifies). Do not run two Gradle builds at once.
 A release build without signing variables fails on purpose: it never falls back to the debug key,
 because an APK signed with a different key cannot update the installed app ("App not installed").
 

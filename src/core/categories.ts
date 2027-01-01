@@ -61,7 +61,7 @@ const COMPACT: Array<[string, string[]]> = [
   ['recharge', ['recharge', 'prepaid', 'topup']],
   ['bills', ['bescom', 'msedcl', 'tatapower', 'tpddl', 'adanielectric', 'electricity', 'bses', 'torrentpower', 'tneb', 'tangedco', 'kseb', 'uppcl', 'waterboard', 'jalboard', 'bwssb', 'indane', 'hpgas', 'bharatgas', 'mahanagargas', 'fibernet', 'jiofiber', 'hathway', 'excitel', 'tataplay', 'tatasky', 'dishtv', 'postpaid', 'billdesk', 'billpay']],
   ['health', ['apollo', 'pharmacy', 'pharma', 'chemist', 'medical', 'medicine', 'medplus', 'netmeds', 'tata1mg', 'pharmeasy', 'practo', 'hospital', 'clinic', 'diagnostic', 'pathlab', 'thyrocare', 'dental', 'cultfit', 'fitness']],
-  ['education', ['school', 'college', 'university', 'institute', 'academy', 'tuition', 'coaching', 'byjus', 'unacademy', 'vedantu', 'physicswallah', 'udemy', 'coursera', 'upgrad', 'fiitjee', 'aakash']],
+  ['education', ['school', 'college', 'university', 'institute', 'academy', 'tuition', 'coaching', 'byjus', 'unacademy', 'vedantu', 'physicswallah', 'udemy', 'coursera', 'upgrad', 'fiitjee', 'aakash', 'fees']],
   ['rent', ['nobroker', 'nestaway', 'stanzaliving', 'houserent']],
   ['insurance', ['insurance', 'licindia', 'hdfclife', 'iciciprulife', 'sbilife', 'maxlife', 'tataaia', 'bajajallianz', 'starhealth', 'nivabupa', 'carehealth', 'hdfcergo', 'icicilombard', 'policybazaar']],
   ['investment', ['zerodha', 'groww', 'upstox', 'angelone', 'paytmmoney', 'kuvera', 'indmoney', 'smallcase', 'mutualfund', 'iccl', 'nsccl', 'kfintech', 'camsonline', 'safegold', 'augmont']],

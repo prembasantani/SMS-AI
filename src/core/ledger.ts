@@ -117,7 +117,8 @@ export function buildAccounts(inputs: LedgerInput[]): LedgerAccount[] {
   for (const short of all) {
     const { issuerId, kind, last } = short.ref;
     if (last.length >= 4 || !last) continue;
-    const targets = all.filter((o) => o !== short && o.ref.issuerId === issuerId && o.ref.kind === kind && o.ref.last.length > last.length && o.ref.last.endsWith(last));
+    const debit = !!short.ref.isDebitCard;
+    const targets = all.filter((o) => o !== short && o.ref.issuerId === issuerId && o.ref.kind === kind && !!o.ref.isDebitCard === debit && o.ref.last.length > last.length && o.ref.last.endsWith(last));
     if (targets.length !== 1) continue;
     const t = targets[0];
     t.txnCount += short.txnCount;

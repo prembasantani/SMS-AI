@@ -25,10 +25,10 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 const Tab = createBottomTabNavigator<TabParamList>();
 
 function Tabs() {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const { data: reminders } = useLive(upcomingReminderCount, [], ['reminders']);
   const { data: review } = useLive(needsReviewCount, [], ['money']);
-  const insets = useSafeAreaInsets();
   return (
     <Tab.Navigator
       backBehavior="firstRoute"
@@ -36,9 +36,10 @@ function Tabs() {
         headerShown: false,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.textMuted,
-        tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border, height: 62 + insets.bottom, paddingBottom: insets.bottom + 6, paddingTop: 6 },
+        // The default 48px bar squeezes the label to 10px and clips it; 64px fits icon + label, plus the system inset.
+        tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border, height: 64 + insets.bottom, paddingBottom: insets.bottom },
         tabBarHideOnKeyboard: true,
-        tabBarLabelStyle: { fontSize: 12, fontWeight: '600' },
+        tabBarLabelStyle: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
         tabBarBadgeStyle: { backgroundColor: colors.danger, color: '#fff', fontSize: 10 },
       }}
     >

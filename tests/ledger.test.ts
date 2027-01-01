@@ -21,14 +21,14 @@ describe('rule 1-2: SMS never creates or touches a cash account', () => {
     expect(t.categoryId).toBe('cash_withdrawal');
     expect(t.isTransfer).toBe(false);
   });
-  it('an ATM withdrawal known only by debit card number goes to Needs review, not to cash', () => {
+  it('an ATM withdrawal known only by debit card number goes to the debit card account, not to cash', () => {
     const t = analyze(msgs[2]).txn!;
-    expect(t.account).toBeNull();
+    expect(t.account).toMatchObject({ key: 'hdfc:debit_card:5678', kind: 'bank', isDebitCard: true });
     expect(t.categoryId).toBe('cash_withdrawal');
   });
   it('no account kind or key ever mentions cash', () => {
     const accs = buildAccounts(msgs.map((m) => ({ analysis: analyze(m), date: m.date })));
-    expect(accs.map((a) => a.ref.key).sort()).toEqual(['hdfc:bank:4821', 'sbi:bank:3345']);
+    expect(accs.map((a) => a.ref.key).sort()).toEqual(['hdfc:bank:4821', 'hdfc:debit_card:5678', 'sbi:bank:3345']);
     for (const a of accs) {
       expect(['bank', 'credit_card', 'wallet']).toContain(a.ref.kind);
       expect(a.ref.key).not.toMatch(/cash/);
@@ -91,6 +91,69 @@ describe('rule 3: digits come only from masked numbers next to an account word',
   it('long unmasked account numbers keep their last four digits', () => {
     const a = analyze(sms('VM-CANBNK', 'Your a/c no. 0123456789012 is credited with Rs 700.00 on 14-12-26 - Canara Bank'));
     expect(a.txn!.account?.key).toBe('canara:bank:9012');
+  });
+});
+
+describe('debit cards (integration follow-up)', () => {
+  const card = sms('VM-SBIINB', 'Your SBI Debit Card XX6634 was used for Rs.390.14 at AIRTEL PREPAID on 14-12-26. If not done by you, call 1800111109 -SBI');
+  const acct = sms('VM-SBIINB', 'Your SBI A/c XX6634 is debited by Rs 500.00 on 14-12-26 for UPI to RAHUL. Ref 634840404040. Avl bal Rs 9,500.00 -State Bank of India', T0 + 3_600_000);
+  it('a recognised bank debit card resolves to a bank-kind account keyed by debit_card', () => {
+    const t = analyze(card).txn!;
+    expect(t.account).toEqual({ key: 'sbi:debit_card:6634', issuerId: 'sbi', issuerName: 'SBI', kind: 'bank', last: '6634', isDebitCard: true });
+    expect(t.categoryId).toBe('recharge');
+    expect(t.balancePaise).toBeNull();
+  });
+  it('debit card 6634 and SBI a/c 6634 stay separate accounts', () => {
+    const accs = buildAccounts([card, acct].map((m) => ({ analysis: analyze(m), date: m.date })));
+    expect(accs.map((a) => a.ref.key).sort()).toEqual(['sbi:bank:6634', 'sbi:debit_card:6634']);
+    const dc = accs.find((a) => a.ref.isDebitCard)!;
+    expect(dc.balancePaise).toBeNull();
+    expect(dc.txnCount).toBe(1);
+    expect(accs.find((a) => !a.ref.isDebitCard)!.balancePaise).toBe(rs(9500));
+  });
+  it('a 3-digit debit card mask never merges into a bank account', () => {
+    const accs = buildAccounts([
+      analyze(sms('VM-HDFCBK', 'Rs.99.00 debited from HDFC Bank Debit Card xx678 at STARBUCKS on 2026-12-14')),
+      analyze(sms('VM-HDFCBK', 'Rs 10.00 debited from a/c **5678 to RAHUL. Ref 634841414141', T0 + 600_000)),
+    ]);
+    expect(accs.map((a) => a.ref.key).sort()).toEqual(['hdfc:bank:5678', 'hdfc:debit_card:678']);
+  });
+  it('an alert naming both the account and the debit card uses the account', () => {
+    const t = analyze(sms('VM-FEDBNK', 'Rs 1,200 debited from your A/c XX0912 using Debit Card XX7700 at DMART on 12DEC. Bal Rs 5,000 -Federal Bank')).txn!;
+    expect(t.account?.key).toBe('federal:bank:0912');
+    expect(t.balancePaise).toBe(rs(5000));
+  });
+  it('a debit card named in a merchant receipt or a payee bank does not create an account', () => {
+    expect(analyze(sms('AD-SWIGGY', 'Payment of Rs 412 received for your Swiggy order 1234567890 via SBI Debit Card XX6634.')).txn).toBeNull();
+    const t = analyze(sms('VM-HDFCBK', 'Rs 500 sent from HDFC Bank A/c XX4821 to ICICI Bank Debit Card XX1111 of RAHUL. Ref 634842424242')).txn!;
+    expect(t.account?.key).toBe('hdfc:bank:4821');
+  });
+  it('a card issuer without bank accounts never yields a debit card', () => {
+    const t = analyze(sms('VD-SBICRD', 'Rs.500.00 spent on your SBI Card ending 5566 at ZOMATO on 14/12/26.')).txn!;
+    expect(t.account?.key).toBe('sbicard:credit_card:5566');
+  });
+});
+
+describe('co-operative and regional banks (integration follow-up)', () => {
+  const cases: Array<[string, string, string]> = [
+    ['VM-COSMOS-T', 'Your a/c no. XXXXXXXX7314 is debited for Rs.250.00 on 12-12-2026 towards UPI/634843434343/ZOMATO. Cosmos Co-op Bank', 'cosmos:bank:7314'],
+    ['AD-SVCBNK', 'Rs 1,000.00 credited to your SVC Bank A/c XX2201 on 12-12-26 by NEFT from RAHUL SHARMA. Bal Rs 8,400.00', 'svc:bank:2201'],
+    ['VM-TJSBSB', 'Your TJSB A/c XX5120 is debited with Rs 320.00 on 12/12/2026 for UPI to BLINKIT. Avl Bal Rs 4,100.00', 'tjsb:bank:5120'],
+    ['VM-NKGSBB', 'NKGSB Bank: A/c XX8811 debited Rs 2,000 at ATM on 12-12-26. Avl Bal Rs 12,000', 'nkgsb:bank:8811'],
+    ['JD-PSBANK', 'Your A/c XX4400 is credited with Rs 3,000.00 on 12-12-2026 by UPI from anil@oksbi. Punjab & Sind Bank', 'psb:bank:4400'],
+    ['VM-KBLBNK', 'Karnataka Bank: Rs 450.00 debited from A/c XX7002 on 12-12-26 to SWIGGY. Bal Rs 6,550.00', 'karnataka:bank:7002'],
+    ['VM-JKBANK', 'Your A/c XX3399 debited with INR 800.00 on 12-12-2026 towards UPI/634844444444/RAHUL. J&K Bank', 'jkbank:bank:3399'],
+    ['VM-IPPBMS', 'IPPB: Rs 500.00 credited to your A/c XX1020 on 12-12-26. Avl Bal Rs 1,500.00', 'ippb:bank:1020'],
+    ['VM-MAHABK', 'Your Bank of Maharashtra A/c XX6611 is debited by Rs 700.00 on 12-12-26. Avl Bal Rs 2,300.00', 'bom:bank:6611'],
+    ['VM-UNKNWN', 'Rs 700.00 debited from your Kalupur Commercial Co-op Bank A/c XX5151 on 12-12-26.', 'kalupur:bank:5151'],
+  ];
+  it.each(cases)('%s', (address, body, key) => {
+    const a = analyze(sms(address, body));
+    expect(a.type).toBe('transaction');
+    expect(a.txn!.account?.key).toBe(key);
+  });
+  it('co-op bank insurers and ads still create nothing', () => {
+    expect(analyze(sms('VM-COSMOS', 'Cosmos Bank: Get a personal loan up to Rs 5,00,000 on your a/c XX7314 at 10.5% p.a. Apply now! T&C')).txn).toBeNull();
   });
 });
 

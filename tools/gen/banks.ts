@@ -21,6 +21,8 @@ export interface Account {
   style: string;
   bal: number; // paise; for cards: available limit
   limit?: number;
+  /** a debit card: only card spends and ATM withdrawals, never salary or transfers */
+  debitCard?: boolean;
 }
 
 export interface Ev {
@@ -250,6 +252,12 @@ export const STYLES: Record<string, Style> = {
   mobikwik: (e) => {
     if (e.kind === 'spend') return `${A(e, 'Rs.')} paid to ${e.cpName} from your MobiKwik wallet. Wallet balance ${B(e, 'Rs.')}. Txn ID ${e.ref}`;
     if (e.kind === 'cashback') return `${A(e, 'Rs.')} cashback credited to your MobiKwik wallet for paying ${e.cpName}. Wallet balance ${B(e, 'Rs.')}`;
+    return null;
+  },
+  sbib: (e) => {
+    const d = fmtDate(e.at, 'dd-mm-yy');
+    if (e.dir === 'debit' && (e.kind === 'spend' || e.kind === 'p2p_out')) return `Your SBI A/c XX${e.acct.shown} is debited by ${A(e, 'Rs ')} on ${d} for UPI to ${up(e.cpName)}. Ref ${e.ref}. Avl bal ${B(e, 'Rs ')} -State Bank of India`;
+    if (e.kind === 'p2p_in') return `Your SBI A/c XX${e.acct.shown} is credited by ${A(e, 'Rs ')} on ${d} from ${up(e.cpName)}. Ref ${e.ref}. Avl bal ${B(e, 'Rs ')} -State Bank of India`;
     return null;
   },
   sbidebit: (e) => (e.kind === 'spend' ? `Your SBI Debit Card XX${e.acct.shown} was used for ${A(e, 'Rs.')} at ${up(e.cpName)} on ${fmtDate(e.at, 'dd-mm-yy')}. If not done by you, call 1800111109 -SBI` : null),

@@ -411,6 +411,14 @@ export async function ledgerBetween(start: number, end: number): Promise<LedgerT
   return rows.map(toLedger);
 }
 
+/** Time of the newest counted transaction, or null if there are none. */
+export async function latestTxnAt(): Promise<number | null> {
+  const r = await db().getFirstAsync<{ t: number | null }>(
+    'SELECT MAX(occurred_at) AS t FROM v_txns WHERE excluded = 0 AND duplicate_of IS NULL',
+  );
+  return r?.t ?? null;
+}
+
 export async function statement(accountKey: string, limit: number): Promise<TxnRow[]> {
   return db().getAllAsync<TxnRow>(
     `${TXN_SELECT} WHERE v.acct = ? AND v.excluded = 0 AND v.duplicate_of IS NULL ORDER BY v.occurred_at DESC LIMIT ?`,

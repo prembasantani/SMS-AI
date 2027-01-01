@@ -21,6 +21,11 @@ export interface AccountRef {
   issuerName: string;
   kind: AccountKind;
   last: string; // "" only for wallets without a number
+  /**
+   * A bank debit card known only by its card number. kind stays 'bank' (shown in the bank section), and the
+   * key is `${issuerId}:debit_card:${last}`, so it never collides with a bank account with the same digits.
+   */
+  isDebitCard?: boolean;
 }
 
 export type Direction = 'debit' | 'credit';

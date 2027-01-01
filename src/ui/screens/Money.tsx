@@ -1,10 +1,10 @@
 import { useNavigation } from '@react-navigation/native';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
 import { CASH_ACCOUNT_KEY, monthRange, spendByAccount, summarize } from '../../db/ledger';
-import { ledgerBetween, listAccounts, needsReviewCount, type AccountRow } from '../../db/repo';
+import { latestTxnAt, ledgerBetween, listAccounts, needsReviewCount, type AccountRow } from '../../db/repo';
 import { AccountCard } from '../AccountCard';
 import { categoryOf, CategoryIcon, Empty, IconButton, Ionicons, ProgressBar, SectionTitle, TopBar } from '../components';
 import { formatPaise, monthLabel } from '../format';
@@ -34,6 +34,21 @@ export function MoneyScreen() {
   const { data: accounts } = useLive(listAccounts, [], ['money']);
   const { data: ledger } = useLive(() => ledgerBetween(range.start, range.end), [range.start], ['money']);
   const { data: reviewCount } = useLive(needsReviewCount, [], ['money']);
+
+  // Open on the latest month with activity when the current month has none (e.g. early in a month, or sample data).
+  const pickedStart = useRef(false);
+  useEffect(() => {
+    if (pickedStart.current || ledger === undefined) return;
+    pickedStart.current = true;
+    if (offset !== 0 || ledger.length > 0) return;
+    void latestTxnAt().then((t) => {
+      if (t == null) return;
+      const now = new Date();
+      const d = new Date(t);
+      const diff = (d.getFullYear() - now.getFullYear()) * 12 + d.getMonth() - now.getMonth();
+      if (diff < 0) setOffset(diff);
+    });
+  }, [ledger, offset]);
 
   const summary = useMemo(() => summarize(ledger ?? []), [ledger]);
   const perAccount = useMemo(() => spendByAccount(ledger ?? [], range), [ledger, range.start]); // eslint-disable-line react-hooks/exhaustive-deps

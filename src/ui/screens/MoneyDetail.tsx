@@ -4,7 +4,7 @@ import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLive } from '../../db/events';
 import { CASH_ACCOUNT_KEY, monthRange } from '../../db/ledger';
 import { categoryTxns, getAccount, needsReview, statement, type TxnRow } from '../../db/repo';
-import { AccountCard } from '../AccountCard';
+import { AccountCard, debitCardTitle } from '../AccountCard';
 import { categoryOf, CategoryIcon, Empty, IconButton, Notice } from '../components';
 import { formatPaise, monthLabel, stamp } from '../format';
 import type { RootProps } from '../navTypes';
@@ -57,7 +57,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
 
   useLayoutEffect(() => {
     navigation.setOptions({
-      title: isCash ? 'Cash' : account ? `${account.issuer_name}${account.last ? ` ·${account.last}` : ''}` : 'Statement',
+      title: isCash ? 'Cash' : account ? debitCardTitle(account) ?? `${account.issuer_name}${account.last ? ` ·${account.last}` : ''}` : 'Statement',
       headerRight: isCash ? () => <IconButton icon="add" label="Add cash entry" onPress={() => navigation.navigate('Cash')} testID="statement-add-cash" /> : undefined,
     });
   }, [navigation, account, isCash]);

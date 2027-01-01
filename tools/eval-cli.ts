@@ -40,6 +40,8 @@ async function main() {
   console.log('confusion (label -> predicted):');
   for (const [k, v] of Object.entries(rep.confusion)) console.log(`  ${k.padEnd(12)} ${JSON.stringify(v)}`);
   if (!group) console.log('ledger:', JSON.stringify(rep.ledger));
+  console.log(`needs review: ${rep.needsReview.length}`);
+  for (const n of rep.needsReview.slice(0, 10)) console.log(`  [${n.id}] ${n.address}: ${n.body.slice(0, 110)}`);
   const show = arg('--errors');
   if (show) {
     const lim = Number(arg('--limit') ?? 15);

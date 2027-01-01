@@ -120,7 +120,9 @@ jobs:
           "$BT/zipalign" -c -P 16 -v 4 "$APK" > /dev/null
           echo "zipalign: OK"
 
-          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee apksigner.txt
+          # --min-sdk-version 18 makes apksigner also check the v1 (JAR) signature; with minSdk 24 it
+          # would otherwise skip v1 and report it as false.
+          "$BT/apksigner" verify --verbose --print-certs --min-sdk-version 18 "$APK" | tee apksigner.txt
           grep -q "Verified using v1 scheme (JAR signing): true" apksigner.txt
           grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" apksigner.txt
           if grep -qi "CN=Android Debug" apksigner.txt; then echo "::error::APK is signed with the debug key"; exit 1; fi

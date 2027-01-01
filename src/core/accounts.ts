@@ -118,6 +118,15 @@ export function makeRef(issuer: Issuer, kind: AccountKind, last: string): Accoun
   return { key: `${issuer.id}:${kind}:${last}`, issuerId: issuer.id, issuerName: issuer.name, kind, last };
 }
 
+/** A recognised bank's debit card: its own 'bank'-kind account, keyed apart from the bank a/c. */
+export function makeDebitCardRef(issuer: Issuer, last: string): AccountRef {
+  return { key: `${issuer.id}:debit_card:${last}`, issuerId: issuer.id, issuerName: issuer.name, kind: 'bank', last, isDebitCard: true };
+}
+
+export function isDebitCardKey(key: string): boolean {
+  return /(?:^|:)debit_card:/.test(key);
+}
+
 export interface ResolveInput {
   text: string;
   direction: 'debit' | 'credit' | null;
@@ -152,7 +161,11 @@ function signatureIssuer(text: string): Issuer | null {
 export function resolveAccount(inp: ResolveInput): Resolved {
   const { text, direction, senderIssuer, senderUnknown, creditCardHints } = inp;
   const mentions = findMentions(text, direction, senderIssuer);
-  const own = mentions.filter((x) => x.score >= 0 && x.kind !== 'other').sort((a, b) => b.score - a.score || a.index - b.index);
+  // a real account number beats a debit card number in the same alert ("a/c XX3345 ... debit card XX6634")
+  const rank = (x: Mention) => (x.kind === 'debit_card' ? 1 : 0);
+  const own = mentions
+    .filter((x) => x.score >= 0 && x.kind !== 'other')
+    .sort((a, b) => rank(a) - rank(b) || b.score - a.score || a.index - b.index);
 
   // wallets without a number
   const walletWord = /\bwallet\b|\bamazon pay balance\b|\bpaytm balance\b|\bmobikwik balance\b|\bola money\b/i.test(text);
@@ -165,11 +178,17 @@ export function resolveAccount(inp: ResolveInput): Resolved {
     if (!issuer) return { account: null, unresolvedReason: 'no issuer for account' };
 
     let kind: AccountKind | null = null;
-    if (m.kind === 'debit_card') return { account: null, unresolvedReason: 'debit card number is not an account number' };
+    if (m.kind === 'debit_card') {
+      if (!issuer.kinds.includes('bank')) return { account: null, unresolvedReason: 'debit card from a non-bank issuer' };
+      return { account: makeDebitCardRef(issuer, m.last), unresolvedReason: null };
+    }
     if (m.kind === 'credit_card') kind = 'credit_card';
     else if (m.kind === 'card') {
       if (issuer.kinds.length === 1 && issuer.kinds[0] === 'credit_card') kind = 'credit_card';
       else if (issuer.kinds.includes('credit_card') && creditCardHints) kind = 'credit_card';
+      // a bank that issues no credit cards under this name (SBI: those are "SBI Card") means a debit card
+      else if (issuer.kinds.includes('bank') && !issuer.kinds.includes('credit_card') && !issuer.kinds.includes('wallet'))
+        return { account: makeDebitCardRef(issuer, m.last), unresolvedReason: null };
       else return { account: null, unresolvedReason: 'card type unclear' };
     } else {
       // a/c, account, bare masked number

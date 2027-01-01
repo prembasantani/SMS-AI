@@ -1,13 +1,20 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { isDebitCardKey } from '../core/accounts';
 import type { AccountRow } from '../db/repo';
 import { Ionicons } from './components';
 import { formatPaise, masked, stamp } from './format';
 import { colorFor } from './theme';
 
-export function kindLabel(kind: string): string {
+export function kindLabel(kind: string, key?: string): string {
+  if (key && isDebitCardKey(key)) return 'Debit card';
   return kind === 'credit_card' ? 'Credit card' : kind === 'wallet' ? 'Wallet' : 'Bank account';
+}
+
+/** "HDFC Bank Debit Card ••5678" for debit-card accounts (kind 'bank', key `<issuer>:debit_card:<last>`). */
+export function debitCardTitle(a: Pick<AccountRow, 'key' | 'issuer_name' | 'last'>): string | null {
+  return isDebitCardKey(a.key) ? `${a.issuer_name} Debit Card ••${a.last}` : null;
 }
 
 /** Coloured statement card: masked number and issuer on the left, last stated balance on the right. */
@@ -16,8 +23,9 @@ export function AccountCard({ a, spentPaise, onPress }: { a: AccountRow; spentPa
   const isCard = a.kind === 'credit_card';
   const amount = isCard ? a.avail_limit_paise : a.balance_paise;
   const at = isCard ? a.limit_at : a.balance_at;
-  const title = a.last ? masked(a.last) : a.issuer_name;
-  const label = `${a.issuer_name} ${kindLabel(a.kind)} ${a.last ? `ending ${a.last}` : ''}. ${
+  const debitTitle = debitCardTitle(a);
+  const title = debitTitle ?? (a.last ? masked(a.last) : a.issuer_name);
+  const label = `${a.issuer_name} ${kindLabel(a.kind, a.key)} ${a.last ? `ending ${a.last}` : ''}. ${
     amount != null ? `${isCard ? 'Available limit' : 'Balance'} ${formatPaise(amount)} as of ${stamp(at!)}` : 'Balance not stated yet'
   }`;
   const content = (
@@ -27,11 +35,11 @@ export function AccountCard({ a, spentPaise, onPress }: { a: AccountRow; spentPa
       </View>
       <View style={{ flex: 1, marginLeft: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          {isCard ? <Ionicons name="card-outline" size={16} color="#fff" style={{ marginRight: 4 }} /> : a.kind === 'wallet' ? <Ionicons name="wallet-outline" size={16} color="#fff" style={{ marginRight: 4 }} /> : null}
+          {isCard || debitTitle ? <Ionicons name="card-outline" size={16} color="#fff" style={{ marginRight: 4 }} /> : a.kind === 'wallet' ? <Ionicons name="wallet-outline" size={16} color="#fff" style={{ marginRight: 4 }} /> : null}
           <Text style={styles.title} numberOfLines={1}>{title}</Text>
         </View>
         <Text style={styles.sub} numberOfLines={1}>
-          {a.last ? a.issuer_name : kindLabel(a.kind)}
+          {debitTitle ? 'Debit card' : a.last ? a.issuer_name : kindLabel(a.kind)}
         </Text>
       </View>
       <View style={{ alignItems: 'flex-end' }}>

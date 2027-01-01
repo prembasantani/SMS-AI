@@ -53,11 +53,11 @@ const L = (n: number) => n * 100; // rupees -> paise
 
 function accounts(): Account[] {
   const a = (key: string | null, issuer: string, kind: Account['kind'], shown: string, headers: string[], group: Group, style: string, bal: number, limit?: number): Account =>
-    ({ key, issuer, kind, shown, headers, group, style, bal: L(bal), limit: limit ? L(limit) : undefined });
+    ({ key, issuer, kind, shown, headers, group, style, bal: L(bal), limit: limit ? L(limit) : undefined, debitCard: key?.includes(':debit_card:') });
   return [
     a('hdfc:bank:4821', 'hdfc', 'bank', '4821', ['HDFCBK'], 'A', 'hdfc', 85_000),
     a('hdfc:credit_card:7788', 'hdfc', 'credit_card', '7788', ['HDFCBK'], 'A', 'hdfccc', 2_00_000, 2_00_000),
-    a(null, 'hdfc', 'bank', '5678', ['HDFCBK'], 'A', 'hdfcdebit', 0),
+    a('hdfc:debit_card:5678', 'hdfc', 'bank', '5678', ['HDFCBK'], 'A', 'hdfcdebit', 0),
     a('sbi:bank:3345', 'sbi', 'bank', '3345', ['SBIUPI', 'SBIINB', 'ATMSBI', 'CBSSBI'], 'A', 'sbi', 42_000),
     a('icici:bank:902', 'icici', 'bank', '902', ['ICICIT', 'ICICIB'], 'A', 'icici', 61_000),
     a('icici:credit_card:4006', 'icici', 'credit_card', '4006', ['ICICIB'], 'A', 'icicicc', 1_50_000, 1_50_000),
@@ -68,7 +68,7 @@ function accounts(): Account[] {
     a('amex:credit_card:1005', 'amex', 'credit_card', '41005', ['AMEXIN'], 'A', 'amex', 2_50_000, 2_50_000),
     a('paytm:wallet:', 'paytm', 'wallet', '', ['iPaytm', 'PAYTMB'], 'A', 'paytm', 800),
     a('amazonpay:wallet:', 'amazonpay', 'wallet', '', ['AMZPAY'], 'A', 'amazonpay', 1_200),
-    a(null, 'cosmos', 'bank', '7314', ['COSMOS'], 'A', 'cosmos', 0),
+    a('cosmos:bank:7314', 'cosmos', 'bank', '7314', ['COSMOS'], 'A', 'cosmos', 9_000),
     a('pnb:bank:7781', 'pnb', 'bank', '7781', ['PNBSMS'], 'B', 'pnb', 33_000),
     a('bob:bank:4432', 'bob', 'bank', '4432', ['BOBTXN', 'BOBSMS'], 'B', 'bob', 29_000),
     a('canara:bank:123', 'canara', 'bank', '123', ['CANBNK'], 'B', 'canara', 18_000),
@@ -82,8 +82,9 @@ function accounts(): Account[] {
     a('idbi:bank:5543', 'idbi', 'bank', '5543', ['IDBIBK'], 'B', 'idbi', 23_000),
     a('au:bank:3021', 'au', 'bank', '3021', ['AUBANK'], 'B', 'au', 19_000),
     a('mobikwik:wallet:', 'mobikwik', 'wallet', '', ['MOBIKW'], 'B', 'mobikwik', 500),
-    a(null, 'sbi', 'bank', '6634', ['SBIINB'], 'B', 'sbidebit', 0),
-    a(null, 'saraswat', 'bank', '1290', ['SARSWT'], 'B', 'saraswat', 0),
+    a('sbi:debit_card:6634', 'sbi', 'bank', '6634', ['SBIINB'], 'B', 'sbidebit', 0),
+    a('sbi:bank:6634', 'sbi', 'bank', '6634', ['SBIINB', 'CBSSBI'], 'B', 'sbib', 16_000),
+    a('saraswat:bank:1290', 'saraswat', 'bank', '1290', ['SARSWT'], 'B', 'saraswat', 11_000),
   ];
 }
 
@@ -131,10 +132,10 @@ export function generate(opts: Options): Corpus {
   type Plan = { at: number; make: () => void };
   const plans: Plan[] = [];
   const randAt = () => start + r.f() * (opts.ref - start - DAY) + 0;
-  const bankAccs = accs.filter((a) => a.kind === 'bank' && a.key);
+  const bankAccs = accs.filter((a) => a.kind === 'bank' && a.key && !a.debitCard);
   const cards = accs.filter((a) => a.kind === 'credit_card');
   const wallets = accs.filter((a) => a.kind === 'wallet');
-  const debitOnly = accs.filter((a) => a.key === null);
+  const debitOnly = accs.filter((a) => a.debitCard);
 
   const money: Array<{ at: number; kind: EventKind; acct: Account; other?: Account; merchant?: Merchant }> = [];
   // salaries: monthly into the first bank of each group
@@ -247,9 +248,8 @@ export function generate(opts: Options): Corpus {
     let after = before;
     if (acct.kind === 'credit_card') after = dir === 'debit' ? before - amt : Math.min(acct.limit!, before + amt);
     else after = dir === 'debit' ? before - amt : before + amt;
-    if (acct.kind !== 'credit_card' && after < 0 && acct.key) {
-      after = before + L(20_000) - amt; // a top-up we do not see keeps the simulation sane
-    }
+    // an unseen top-up keeps the simulated balance positive (the alerts never show a negative balance)
+    while (acct.kind !== 'credit_card' && !acct.debitCard && after < 0) after += L(25_000);
     if (acct.kind === 'credit_card' && after < 0) continue;
     bal.set(acct, after);
     if (acct.kind === 'credit_card') outstanding.set(acct, acct.limit! - after);
@@ -288,7 +288,7 @@ export function generate(opts: Options): Corpus {
       txn: { direction: dir, amountPaise: amt, accountKey: acct.key, categoryId: cat, isTransfer, balancePaise: statesBal ? after : null, availableLimitPaise: statesLim ? after : null, categoryInferable },
     };
     const at = mv.at;
-    const copy = acct.group === 'A' && acct.kind === 'bank' && acct.key && BANK_NAME[acct.issuer] && (kind === 'spend' || kind === 'p2p_out') && r.chance(0.08);
+    const copy = acct.group === 'A' && acct.kind === 'bank' && !acct.debitCard && acct.key && BANK_NAME[acct.issuer] && (kind === 'spend' || kind === 'p2p_out') && r.chance(0.08);
     plans.push({ at, make: () => {
       const orig = push(at, addr(acct), body, label);
       if (copy) {

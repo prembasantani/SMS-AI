@@ -93,7 +93,7 @@ export function extractCounterparty(text: string, direction: Direction): Counter
     const m = re.exec(text);
     return m ? cleanName(m[1]) : null;
   };
-  const TAIL = String.raw`(?=\s+(?:on|via|ref|refno|upi|using|from|avl|bal|for|is|has|was|imps|neft|rtgs|dated|date|txn|info|value|by|with|and|thru|through)\b|\s*[.;,(]|\s*$|\s+\d|\s+-)`;
+  const TAIL = String.raw`(?=\s+(?:on|via|ref|refno|upi|using|from|avl|bal|for|is|has|was|imps|neft|rtgs|dated|date|txn|info|value|by|with|and|thru|through)\b|\s*[.;,(]|\s*$|\s+\d{1,2}[-/.]\d|\s+-)`;
   if (!name) {
     // ICICI style "...; RAJESH KUMAR credited."
     name = direction === 'debit' ? tryRe(/[;.]\s*([A-Za-z][A-Za-z .&']{1,40}?)\s+credited\b/) : null;

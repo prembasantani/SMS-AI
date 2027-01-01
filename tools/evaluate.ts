@@ -12,6 +12,8 @@ export interface Report {
   confusion: Record<string, Record<string, number>>;
   errors: Record<string, Array<{ id: string; address: string; body: string; want: unknown; got: unknown }>>;
   ledger: { missing: string[]; extra: string[]; wrongBalance: Array<{ key: string; want: number | null; got: number | null }>; n: number };
+  /** completed transactions analyze() could not tie to an account (the app's "Needs review") */
+  needsReview: Array<{ id: string; address: string; body: string; labelled: string | null }>;
   msPerMessage: number;
 }
 
@@ -68,6 +70,11 @@ export function evaluate(sms: RawSms[], labels: Record<string, Label>, expectedL
     if (!l.txn && !l.balance) score('no_false_account', !a.txn?.account && !a.balance, m, null, a.txn?.account ?? a.balance);
   });
 
+  const needsReview: Report['needsReview'] = [];
+  sms.forEach((m, i) => {
+    const t = results[i].txn;
+    if (t && !t.account && !labels[m.id]?.duplicateOf) needsReview.push({ id: m.id, address: m.address, body: m.body, labelled: labels[m.id]?.txn?.accountKey ?? null });
+  });
   const ledger: Report['ledger'] = { missing: [], extra: [], wrongBalance: [], n: 0 };
   if (expectedLedger) {
     const accs = buildAccounts(sms.map((m, i) => ({ analysis: results[i], date: m.date })));
@@ -88,7 +95,7 @@ export function evaluate(sms: RawSms[], labels: Record<string, Label>, expectedL
     }
     for (const a of accs) if (!(a.ref.key in expectedLedger) && !a.aliases.some((x) => x in expectedLedger)) ledger.extra.push(a.ref.key);
   }
-  return { fields, confusion, errors, ledger, msPerMessage: ms };
+  return { fields, confusion, errors, ledger, needsReview, msPerMessage: ms };
 }
 
 export function pct(s: FieldScore): string {
