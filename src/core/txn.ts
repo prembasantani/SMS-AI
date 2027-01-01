@@ -89,6 +89,13 @@ export function extractCounterparty(text: string, direction: Direction): Counter
   const vpaM = VPA_RE.exec(text);
   const vpa = vpaM && !/@(?:gmail|yahoo|hotmail|outlook)$/i.test(vpaM[1]) ? vpaM[1].toLowerCase() : null;
   let personHint = !!vpa && /^\d{10}@/.test(vpa);
+  if (!personHint && vpa) {
+    const local = vpa.split('@')[0];
+    // Personal-looking VPA (e.g. "anil.k@oksbi", "rohan@ybl") — exclude merchant QR/aggregator prefixes.
+    if (/^[a-z]+(?:[._][a-z]+)*[._]?\d{0,4}$/i.test(local) && !/^(?:paytmqr|bharatpe|q\d|mab\.|yespay|pos|merchant|upiqr|gpay|bqr|razorpay|rzp|payu|cashfree|ccavenue|billdesk|pinelabs|mswipe|instamojo|stripe)/i.test(local)) {
+      personHint = /\b(?:from|to|credited to|paid to|sent to|received from)\s+[a-z0-9._-]+@[a-z]/i.test(text);
+    }
+  }
   let merchantHint = false;
   let name: string | null = null;
 

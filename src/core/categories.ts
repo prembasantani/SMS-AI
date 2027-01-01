@@ -36,11 +36,11 @@ const DICT: Array<[string, RegExp]> = [
   ['food', /\b(?:swiggy|zomato|eatsure|eat ?fit|domino'?s|dominos|pizza ?hut|mcdonald'?s|mc ?donalds|kfc|burger king|subway|starbucks|chaayos|chai point|third wave|blue tokai|haldiram'?s?|barbeque nation|behrouz|faasos|box8|wow momo|restaurants?|cafe|caf[eé]|dhaba|bakery|bakers|sweets|biryani|kitchen|food(?:s|court)?|juice|tea stall|canteen|mess|tiffin|eats?|dine|dining|bar & grill|pub|brewery)\b/i],
   ['fuel', /\b(?:petrol|diesel|fuel|hpcl|hp pay|hindustan petroleum|bpcl|bharat petroleum|iocl|indian oil|indianoil|shell|nayara|jio-?bp|filling station|fuel station|service station|petroleum|cng|auto fuels?)\b/i],
   ['travel', /\b(?:uber|ola(?: ?cabs)?|rapido|namma yatri|blusmart|meru|auto ?rickshaw|auto fare|irctc|indian railways?|railway|makemytrip|make my trip|goibibo|cleartrip|yatra|ixigo|easemytrip|redbus|abhibus|indigo|interglobe|air ?india|vistara|akasa|spicejet|air asia|airasia|metro(?: rail)?|dmrc|bmrcl|mmrda|fastag|toll|parking|ksrtc|msrtc|tsrtc|apsrtc|bus ticket|travels|cab|taxi|oyo|airbnb|treebo|fabhotels?|hotel booking)\b/i],
-  ['entertainment', /\b(?:bookmyshow|book my show|pvr|inox|cinepolis|carnival cinemas|netflix|hotstar|jiohotstar|disney|prime video|amazon prime|primevideo|spotify|gaana|jiosaavn|wynk|sonyliv|sony liv|zee5|jiocinema|apple ?music|youtube premium|youtube|google play|playstation|steam|xbox|paytm insider|movies?|cinemas?|concert|gaming|dream11|my11circle)\b/i],
+  ['entertainment', /\b(?:bookmyshow|book my show|pvr|inox|cinepolis|carnival cinemas|netflix|hotstar|jiohotstar|disney\+?|prime video|amazon prime|primevideo|spotify|gaana|jiosaavn|wynk|sonyliv|sony liv|zee5|jiocinema|apple ?music|apple\.com\/bill|icloud|youtube premium|youtube|google play|play ?store|google ?one|audible|kindle|playstation|steam|xbox|epic games|riot games|valorant|twitch|discord|crunchyroll|mubi|hoichoi|sun nxt|lionsgate|fancode|paytm insider|district by zomato|zomato district|wonderla|imagica|smaaash|timezone|movies?|cinemas?|concert|gaming|dream11|my11circle)\b/i],
   ['recharge', /\b(?:recharge|prepaid|top ?up plan|jio prepaid|airtel prepaid|vi prepaid|vodafone idea|bsnl prepaid|data pack|talktime)\b/i],
   ['bills', /\b(?:electricity|bescom|msedcl|mahadiscom|tata power|tpddl|adani electricity|bses|torrent power|cesc|tneb|tangedco|kseb|uppcl|pspcl|wbsedcl|apspdcl|water bill|water board|jal board|bwssb|gas bill|indane|hp gas|bharat gas|bharatgas|mahanagar gas|igl|indraprastha gas|gujarat gas|piped gas|lpg|broadband|fibernet|act fibernet|jiofiber|airtel xstream|airtel broadband|hathway|excitel|dth|tata play|tata sky|dish ?tv|d2h|sun direct|postpaid|landline|bill ?desk|billpay|bill payment|utility|maintenance|society|municipal|property tax)\b/i],
   ['health', /\b(?:apollo|pharmacy|pharma|chemist|medical|medicals|medicines?|medplus|netmeds|1mg|tata 1mg|pharmeasy|practo|hospital|clinic|diagnostics?|pathlabs?|lal pathlabs|thyrocare|metropolis|healthians|dental|dentist|doctor|nursing home|aiims|fortis|manipal hospital|max healthcare|narayana|cult\.?fit|cultfit|gym|fitness)\b/i],
-  ['education', /\b(?:school|college|university|institute|academy|tuition|coaching|byju'?s|fiitjee|aakash|unacademy|vedantu|physics ?wallah|udemy|coursera|upgrad|simplilearn|great learning|duolingo|exam fee|admission|education|edu|vidyalaya|shiksha|library|books?)\b/i],
+  ['education', /\b(?:school|college|university|institute|academy|tuition|coaching|byju'?s|fiitjee|aakash|unacademy|vedantu|physics ?wallah|udemy|coursera|upgrad|simplilearn|great learning|duolingo|exam fee|admission|education|edu|vidyalaya|shiksha|library|textbooks?|bookstore|book ?shop|stationery)\b/i],
   ['rent', /\b(?:rent|nobroker|no broker|house rent|room rent|pg rent|landlord|nestaway|stanza living|zolo)\b/i],
   ['insurance', /\b(?:insurance|lic(?: of india)?|life insurance|hdfc life|icici pru(?:dential)? life|ipru life|sbi life|max life|tata aia|bajaj allianz|star health|niva bupa|care health|hdfc ergo|icici lombard|acko|digit insurance|go digit|policybazaar|premium|policy)\b/i],
   ['investment', /\b(?:zerodha|groww|upstox|angel one|angel broking|kite|coin by zerodha|paytm money|kuvera|indmoney|smallcase|mutual funds?|\bmf\b|sip|nse clearing|indian clearing|iccl|nsccl|bse ltd|cams|kfintech|karvy|nps|ppf|sukanya|fixed deposit|recurring deposit|\bfd\b|\brd\b|gold ?bees|digital gold|safegold|augmont|etf|demat|stocks?|shares|securities)\b/i],
@@ -57,7 +57,7 @@ const COMPACT: Array<[string, string[]]> = [
   ['food', ['swiggy', 'zomato', 'eatsure', 'dominos', 'pizzahut', 'mcdonald', 'burgerking', 'starbucks', 'chaayos', 'chaipoint', 'haldiram', 'barbeque', 'bbqnation', 'behrouz', 'faasos', 'restaurant', 'tiffin', 'bakery', 'bakers', 'sweets', 'biryani', 'kitchen', 'foods', 'cafe', 'dhaba', 'canteen']],
   ['fuel', ['petrol', 'diesel', 'fuel', 'hpcl', 'bpcl', 'iocl', 'indianoil', 'shellindia', 'nayara', 'jiobp', 'petroleum']],
   ['travel', ['^uber', 'olacabs', 'rapido', 'nammayatri', 'blusmart', 'irctc', 'makemytrip', 'goibibo', 'cleartrip', 'ixigo', 'easemytrip', 'redbus', 'abhibus', 'interglobe', 'indigo', 'airindia', 'akasa', 'spicejet', 'dmrc', 'bmrcl', '^metro', 'fastag', 'parking', 'travels']],
-  ['entertainment', ['bookmyshow', 'pvrinox', 'pvrcinema', '^inox', 'cinepolis', 'netflix', 'hotstar', 'primevideo', 'spotify', 'gaana', 'jiosaavn', 'sonyliv', 'zee5', 'jiocinema', 'youtube', 'googleplay', 'playstation', '^steam', 'dream11']],
+  ['entertainment', ['bookmyshow', 'pvrinox', 'pvrcinema', '^inox', 'cinepolis', 'netflix', 'hotstar', 'jiohotstar', 'disney', 'primevideo', 'spotify', 'gaana', 'jiosaavn', 'sonyliv', 'zee5', 'jiocinema', 'youtube', 'googleplay', 'playstore', 'applemusic', 'audible', 'kindle', 'playstation', '^steam', 'epicgames', 'crunchyroll', 'hoichoi', 'fancode', 'dream11', 'wonderla', 'imagica', 'smaaash']],
   ['recharge', ['recharge', 'prepaid', 'topup']],
   ['bills', ['bescom', 'msedcl', 'tatapower', 'tpddl', 'adanielectric', 'electricity', 'bses', 'torrentpower', 'tneb', 'tangedco', 'kseb', 'uppcl', 'waterboard', 'jalboard', 'bwssb', 'indane', 'hpgas', 'bharatgas', 'mahanagargas', 'fibernet', 'jiofiber', 'hathway', 'excitel', 'tataplay', 'tatasky', 'dishtv', 'postpaid', 'billdesk', 'billpay']],
   ['health', ['apollo', 'pharmacy', 'pharma', 'chemist', 'medical', 'medicine', 'medplus', 'netmeds', 'tata1mg', 'pharmeasy', 'practo', 'hospital', 'clinic', 'diagnostic', 'pathlab', 'thyrocare', 'dental', 'cultfit', 'fitness']],
@@ -85,7 +85,11 @@ const INTEREST_RE = /\b(?:interest|int\.?\s*pd|int\s+credit|dividend)\b/i;
 export const MERCHANT_SUFFIX_RE =
   /\b(?:ltd|limited|pvt|private|llp|inc|corp(?:oration)?|co|company|services?|technologies|tech|solutions|enterprises?|traders?|stores?|store|mart|shop|retail|india|industries|agency|agencies|hotel|restaurant|cafe|foods?|medicals?|pharmacy|hospital|clinic|motors|auto|centre|center|bazaar|emporium|brothers|bros|sons|associates|payments?|pay|online|digital|station|petroleum|fuels?|travels?|tours|builders?|developers?|constructions?|infra\w*|realty|estates?|properties|logistics|exports?|imports?|foundation|trust|hospitality|ventures?|labs?|systems|networks?|academy|institute|school|college)\b/i;
 
-/** Cleaned lowercase key for override lookup: "ZOMATO LTD" / "zomato@hdfcbank" -> "zomato". */
+/** Payment aggregators / opaque merchant prefixes that should fall back to Other rather than People. */
+const OPAQUE_MERCHANT_RE =
+  /^(?:razorpay|rzp|payu|cashfree|ccavenue|pinelabs|mswipe|instamojo|stripe|paypal|paytmqr|bharatpe|q\d|mab\.|yespay|pos|merchant|upiqr|gpay-?\d|bqr|billdesk|juspay|setu|decentro|zaakpay|airpay|mobikwik|paytm\.s\d|phonepe)/i;
+
+/** Cleaned lowercase key for override lookup: "ZOMATO LTD" / "zomato@hdfcbank" / "RZP*SPOTIFY" -> "zomato" / "spotify". */
 export function normalizeCounterparty(name: string): string {
   let s = name.toLowerCase().trim();
   // VPA: keep the local part unless it is just a phone number
@@ -95,7 +99,7 @@ export function normalizeCounterparty(name: string): string {
     s = s.replace(/[._-]+/g, ' ');
   }
   s = s
-    .replace(/^(?:upi|pos|ecom|vps|ips|mmt|imps|neft|rtgs|bil|bill|ach|nach)[\s/:*-]+/i, '')
+    .replace(/^(?:upi|pos|ecom|vps|ips|mmt|imps|neft|rtgs|bil|bill|ach|nach|ind|rzp|pay|amz|ggl|apl)[\s/:*-]+/i, '')
     .replace(/\b(?:pvt|private|ltd|limited|llp|inc|india|co|the|m\/s|ms|mr|mrs|miss|dr|shri|smt)\b\.?/g, ' ')
     .replace(/\b(?:www|com|in|net)\b/g, ' ')
     .replace(/[^a-z0-9@ ]+/g, ' ')
@@ -109,22 +113,32 @@ export function dictionaryCategory(text: string): string | null {
   return null;
 }
 
-/** Looks like a person: 1-4 alphabetic words, no merchant words, or a phone-number VPA. */
+/**
+ * Looks like a person (conservative):
+ * - phone-number VPA or phone number
+ * - 2–4 alphabetic words with no merchant suffix / dictionary hit
+ * - separator-joined personal VPA (e.g. "rahul.k@okaxis"), never opaque QR/aggregator handles
+ * Bare single tokens without `personHint` (e.g. "GREMY", "RAZORPAY") return false so they fall back to Other.
+ */
 export function looksLikePerson(cp: string): boolean {
   const s = cp.trim();
-  if (/^\d{10}@[a-z]+$/i.test(s) || /^\+?91?\d{10}$/.test(s)) return true;
+  if (/^\d{10}@[a-z0-9.]+$/i.test(s) || /^\+?91?\d{10}$/.test(s)) return true;
   if (s.includes('@')) {
     const l = s.split('@')[0];
     if (compactCategory(l)) return false;
-    // merchant QR handles: "paytmqr12ab", "q123456789", "bharatpe.90..."; people: "rahul.k", "priya42"
-    if (/^(?:paytmqr|bharatpe|q\d|mab\.|yespay|pos|merchant|upiqr|gpay-?\d|bqr)/i.test(l)) return false;
+    if (OPAQUE_MERCHANT_RE.test(l)) return false;
     if (/\d/.test(l) && !/^[a-z]+(?:[._][a-z]+)*[._]?\d{1,4}$/i.test(l)) return false;
+    const local = l.replace(/[._-]+/g, ' ').replace(/\d+$/, '').trim();
+    if (MERCHANT_SUFFIX_RE.test(local) || dictionaryCategory(local)) return false;
+    const words = local.split(/\s+/).filter(Boolean);
+    return words.length >= 1 && words.length <= 4 && words.every((w) => /^[a-z]{2,}\.?$/i.test(w) || /^[a-z]\.?$/i.test(w));
   }
-  const local = s.includes('@') ? s.split('@')[0].replace(/[._-]+/g, ' ').replace(/\d+$/, '') : s;
+  const local = s;
+  if (OPAQUE_MERCHANT_RE.test(local)) return false;
   if (MERCHANT_SUFFIX_RE.test(local)) return false;
   if (dictionaryCategory(local)) return false;
   const words = local.replace(/\b(?:mr|mrs|ms|miss|shri|smt|kumari)\b\.?/gi, '').trim().split(/\s+/).filter(Boolean);
-  if (words.length < 1 || words.length > 4) return false;
+  if (words.length < 2 || words.length > 4) return false;
   return words.every((w) => /^[a-z]{2,}\.?$/i.test(w) || /^[a-z]\.?$/i.test(w));
 }
 

@@ -60,7 +60,7 @@ export const ISSUERS: Issuer[] = [
   { id: 'hdfc', name: 'HDFC Bank', kinds: ['bank', 'credit_card'], headers: ['HDFCBK', 'HDFCBN', 'HDFCCC', 'HDFCBA', 'HDFCB'], body: b('\\bhdfc\\s*bank\\b') },
   { id: 'icici', name: 'ICICI Bank', kinds: ['bank', 'credit_card'], headers: ['ICICIB', 'ICICIT', 'ICICIO', 'ICICIN', 'ICICBK'], body: b('\\bicici\\s*bank\\b') },
   { id: 'axis', name: 'Axis Bank', kinds: ['bank', 'credit_card'], headers: ['AXISBK', 'AXISMR', 'AXISB', 'AXISCC'], body: b('\\baxis\\s*bank\\b') },
-  { id: 'kotak', name: 'Kotak Bank', kinds: ['bank', 'credit_card'], headers: ['KOTAKB', 'KOTAKM', 'KMBANK', 'KOTAK'], body: b('\\bkotak(?:\\s+mahindra)?\\s*bank\\b|\\b811\\b') },
+  { id: 'kotak', name: 'Kotak Bank', kinds: ['bank', 'credit_card'], headers: ['KOTAKB', 'KOTAKM', 'KMBANK', 'KOTAK'], body: b('\\bkotak(?:\\s+mahindra)?\\s*bank\\b|\\bkotak\\s*811\\b') },
   { id: 'pnb', name: 'Punjab National Bank', kinds: ['bank', 'credit_card'], headers: ['PNBSMS', 'PUNBNK', 'PNBANK', 'PNBBNK'], body: b('\\bpunjab national bank\\b|\\bPNB\\b(?!\\s*(?:housing|metlife))') },
   { id: 'bob', name: 'Bank of Baroda', kinds: ['bank', 'credit_card'], headers: ['BOBTXN', 'BOBSMS', 'BARODA', 'BOBCRD', 'BOBFIN'], body: b('\\bbank of baroda\\b|\\bBOB\\b|\\bbob financial\\b') },
   { id: 'canara', name: 'Canara Bank', kinds: ['bank', 'credit_card'], headers: ['CANBNK', 'CNRBNK', 'CANARA'], body: b('\\bcanara\\s*bank\\b') },
@@ -290,15 +290,18 @@ export function knownSender(s: SenderInfo): KnownSender | null {
 const BODY_RES: Array<[Issuer, RegExp]> = ISSUERS.map((i) => [i, new RegExp(i.body.source, 'gi')]);
 /** Cheap pre-filter so most messages skip the per-issuer scan. */
 const ANY_ISSUER_RE = new RegExp(ISSUERS.map((i) => `(?:${i.body.source})`).join('|'), 'i');
+/** Mask payee/merchant VPA handles with equal-length spaces so a recipient handle never identifies the user's own bank. */
+const VPA_MASK_RE = /\b[a-z0-9][a-z0-9._-]{0,64}@[a-z][a-z0-9.]{1,32}\b/gi;
 
-/** Issuers named in the text, with positions. Longer, more specific issuers win over overlapping shorter ones. */
+/** Issuers named in the text, with positions. VPA handles are masked out; longer, more specific issuers win. */
 export function issuersInText(text: string): Array<{ issuer: Issuer; index: number; end: number }> {
-  if (!ANY_ISSUER_RE.test(text)) return [];
+  const clean = text.includes('@') ? text.replace(VPA_MASK_RE, (m) => ' '.repeat(m.length)) : text;
+  if (!ANY_ISSUER_RE.test(clean)) return [];
   const hits: Array<{ issuer: Issuer; index: number; end: number }> = [];
   for (const [issuer, re] of BODY_RES) {
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(text))) {
+    while ((m = re.exec(clean))) {
       hits.push({ issuer, index: m.index, end: m.index + m[0].length });
       if (m[0].length === 0) re.lastIndex++;
     }

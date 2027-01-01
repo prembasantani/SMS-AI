@@ -27,6 +27,7 @@ object SmsStore {
     val read: Boolean,
     val type: Int,
     val subId: Int,
+    val status: Int = DeliveryStatus.STATUS_NONE,
   )
 
   fun isDefault(context: Context): Boolean =
@@ -71,6 +72,7 @@ object SmsStore {
       put(Telephony.Sms.READ, 1)
       put(Telephony.Sms.SEEN, 1)
       put(Telephony.Sms.TYPE, TYPE_OUTBOX)
+      put(Telephony.Sms.STATUS, DeliveryStatus.STATUS_PENDING)
       if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
     }
     return try {
@@ -99,6 +101,39 @@ object SmsStore {
     }
   }
 
+  /** Updates delivery status (`Telephony.Sms.STATUS`) on the provider row. */
+  fun setStatus(context: Context, uri: Uri, status: Int): Int {
+    val values = ContentValues().apply {
+      put(Telephony.Sms.STATUS, status)
+    }
+    return try {
+      context.contentResolver.update(uri, values, null, null)
+    } catch (e: Exception) {
+      Log.w(TAG, "status update failed", e)
+      0
+    }
+  }
+
+  /**
+   * Atomically resets a FAILED row back to OUTBOX for safe retry without inserting a duplicate.
+   * Returns 1 if claimed, 0 if the row is no longer FAILED.
+   */
+  fun resetForRetry(context: Context, uri: Uri, subId: Int): Int {
+    val values = ContentValues().apply {
+      put(Telephony.Sms.TYPE, TYPE_OUTBOX)
+      put(Telephony.Sms.STATUS, DeliveryStatus.STATUS_PENDING)
+      put(Telephony.Sms.ERROR_CODE, 0)
+      put(Telephony.Sms.DATE, System.currentTimeMillis())
+      if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+    }
+    return try {
+      context.contentResolver.update(uri, values, "${Telephony.Sms.TYPE}=?", arrayOf(TYPE_FAILED.toString()))
+    } catch (e: Exception) {
+      Log.e(TAG, "retry reset failed", e)
+      0
+    }
+  }
+
   private val PROJECTION = arrayOf(
     Telephony.Sms._ID,
     Telephony.Sms.THREAD_ID,
@@ -111,12 +146,14 @@ object SmsStore {
 
   fun query(context: Context, selection: String?, args: Array<String>?, limit: Int): List<Row> {
     val out = ArrayList<Row>()
-    // sub_id is not on every OEM build; ask for it only if the provider has it.
-    val projection = if (hasSubIdColumn(context)) PROJECTION + Telephony.Sms.SUBSCRIPTION_ID else PROJECTION
+    // sub_id and status are requested only if present on this OEM build.
+    var projection = if (hasSubIdColumn(context)) PROJECTION + Telephony.Sms.SUBSCRIPTION_ID else PROJECTION
+    if (hasStatusColumn(context)) projection += Telephony.Sms.STATUS
     context.contentResolver.query(
       Telephony.Sms.CONTENT_URI, projection, selection, args, "${Telephony.Sms.DATE} DESC"
     )?.use { c ->
       val iSub = c.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+      val iStatus = c.getColumnIndex(Telephony.Sms.STATUS)
       while (c.moveToNext() && out.size < limit) {
         out += Row(
           id = c.getLong(0),
@@ -127,6 +164,7 @@ object SmsStore {
           read = c.getInt(5) != 0,
           type = c.getInt(6),
           subId = if (iSub >= 0 && !c.isNull(iSub)) c.getInt(iSub) else -1,
+          status = if (iStatus >= 0 && !c.isNull(iStatus)) c.getInt(iStatus) else DeliveryStatus.STATUS_NONE,
         )
       }
     }
@@ -134,6 +172,7 @@ object SmsStore {
   }
 
   @Volatile private var subIdColumn: Boolean? = null
+  @Volatile private var statusColumn: Boolean? = null
 
   private fun hasSubIdColumn(context: Context): Boolean {
     subIdColumn?.let { return it }
@@ -145,6 +184,19 @@ object SmsStore {
       false
     }
     subIdColumn = has
+    return has
+  }
+
+  private fun hasStatusColumn(context: Context): Boolean {
+    statusColumn?.let { return it }
+    val has = try {
+      context.contentResolver.query(
+        Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms._ID, Telephony.Sms.STATUS), "0", null, null
+      )?.use { true } ?: false
+    } catch (e: Exception) {
+      false
+    }
+    statusColumn = has
     return has
   }
 

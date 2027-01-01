@@ -1,5 +1,7 @@
 /** Contract for the local Expo module (modules/sms). JS entry: modules/sms/index.ts */
 
+export type DeliveryStatus = 'none' | 'pending' | 'delivered' | 'failed';
+
 export interface DeviceSms {
   id: string;
   threadId: string;
@@ -9,6 +11,7 @@ export interface DeviceSms {
   read: boolean;
   type: 'inbox' | 'sent' | 'outbox' | 'failed' | 'draft';
   subId: number; // -1 if unknown
+  deliveryStatus?: DeliveryStatus;
 }
 
 export interface SimInfo {
@@ -69,6 +72,8 @@ export interface SmsModule {
   /** newest first; sinceDate exclusive (0 = all); paginate with beforeDate (0 = none) */
   getMessages(options: { sinceDate: number; beforeDate: number; limit: number }): Promise<DeviceSms[]>;
   sendSms(address: string, body: string, subId: number): Promise<void>;
+  /** Safely retries a failed outgoing SMS row (reuses the same row, no duplicates). */
+  retrySms?(messageId: string): Promise<boolean>;
   markThreadRead(threadId: string): Promise<void>;
   /** only works while default app; returns count deleted */
   deleteMessages(ids: string[]): Promise<number>;

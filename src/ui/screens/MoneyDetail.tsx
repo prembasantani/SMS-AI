@@ -5,7 +5,7 @@ import { useLive } from '../../db/events';
 import { CASH_ACCOUNT_KEY, computeMonthBalances, isIncome, isSpend, monthRange } from '../../db/ledger';
 import { accountAllTxns, categoryTxns, getAccount, listAccounts, statement, statementBetween, toLedger } from '../../db/repo';
 import { AccountCard, debitCardTitle, displayAccountIssuer } from '../AccountCard';
-import { BalanceSheet, ClubAccountsSheet } from '../AccountSheets';
+import { BalanceSheet, ClubAccountsSheet, RenameAccountSheet } from '../AccountSheets';
 import { Button, categoryOf, CategoryIcon, Empty, IconButton, Notice, SectionTitle, useCardStyle } from '../components';
 import { accountBalances, isAutoMatched, unassigned, type AccountRowV2, type TxnRowV2 } from '../data';
 import { formatPaise, monthLabel, stamp } from '../format';
@@ -83,6 +83,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   const isCash = accountKey === CASH_ACCOUNT_KEY;
   const [setting, setSetting] = useState(false);
   const [clubOpen, setClubOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const gate = useEntranceGate(`${accountKey}:${offset}`);
   const range = monthRange(Date.now(), offset);
 
@@ -163,7 +164,31 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
         renderItem={({ item, index }) => <TxnItem t={item} onPress={setTxnId} enter={gate(index)} index={index} />}
         ListHeaderComponent={
           <View style={{ paddingTop: 10, paddingBottom: 6 }}>
-            {account ? <AccountCard a={{ ...account, txn_count: 0 }} balance={balance} onSetBalance={() => setSetting(true)} onManageClub={() => setClubOpen(true)} /> : null}
+            {account ? (
+              <>
+                <AccountCard a={{ ...account, txn_count: 0 }} balance={balance} onSetBalance={() => setSetting(true)} onManageClub={() => setClubOpen(true)} />
+                <View style={styles.acctActions}>
+                  <Button
+                    title={account.kind === 'credit_card' ? 'Set limit' : balance?.source === 'bank' || balance?.source === 'user' ? 'Update balance' : 'Set balance'}
+                    variant="tonal"
+                    icon="create-outline"
+                    compact
+                    onPress={() => setSetting(true)}
+                    style={{ flex: 1 }}
+                    testID="statement-set-balance"
+                  />
+                  <Button
+                    title="Rename account"
+                    variant="outline"
+                    icon="pencil-outline"
+                    compact
+                    onPress={() => setRenameOpen(true)}
+                    style={{ flex: 1 }}
+                    testID="statement-rename-account"
+                  />
+                </View>
+              </>
+            ) : null}
             {isCash ? <Notice icon="information-circle-outline" text="Cash is entered by you only. Bank SMS never change it. ATM withdrawals show under the bank account." /> : null}
             <MonthSwitcher
               offset={offset}
@@ -273,6 +298,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
       />
       <TxnSheet txnId={txnId} onClose={() => setTxnId(null)} />
       <BalanceSheet account={setting && account ? account : null} balance={balance} onClose={() => setSetting(false)} />
+      <RenameAccountSheet account={renameOpen && account ? account : null} onClose={() => setRenameOpen(false)} />
       <ClubAccountsSheet account={clubOpen && account ? account : null} allAccounts={allAccounts ?? []} onClose={() => setClubOpen(false)} />
     </View>
   );
@@ -334,6 +360,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11, minHeight: 66, borderBottomWidth: StyleSheet.hairlineWidth },
   auto: { borderWidth: 1, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, marginLeft: 6 },
   monthCard: { marginHorizontal: 12, marginTop: 6, paddingHorizontal: 16, paddingVertical: 12 },
+  acctActions: { flexDirection: 'row', gap: 10, marginHorizontal: 12, marginBottom: 8 },
   monthStatsRow: { flexDirection: 'row', alignItems: 'center' },
   balRow: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, marginTop: 10, paddingTop: 10 },
 });

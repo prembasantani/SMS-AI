@@ -174,6 +174,8 @@ export interface MessageRow {
   confidence: string | null;
   /** v2: sent by the user (device store type sent / outbox / failed, or sent from the app) */
   isMine: boolean;
+  /** v5: carrier delivery report state ('delivered' | 'pending' | 'failed' | 'none' | null). Never invented. */
+  delivery_status: string | null;
 }
 
 /** Device store types the user wrote. Drafts are never imported. */
@@ -190,6 +192,30 @@ export async function listMessages(threadKey: string, limit: number): Promise<Me
     limit,
   );
   return rows.map(({ is_mine, ...r }) => ({ ...r, isMine: is_mine === 1 }));
+}
+
+/**
+ * Safely retries a FAILED outgoing device SMS row without inserting duplicates or touching Money/ledger data.
+ */
+export async function retryMessage(id: string): Promise<boolean> {
+  const row = await db().getFirstAsync<{ id: string; source: string; device_id: string | null; thread_key: string; box: string }>(
+    'SELECT id, source, device_id, thread_key, box FROM messages WHERE id = ?',
+    id,
+  );
+  if (!row || row.source !== 'device' || !row.device_id || row.box !== 'failed') return false;
+  if (!smsAvailable()) throw new AndroidOnlyError('Retrying SMS');
+  const ok = await native.retrySms(row.device_id);
+  if (!ok) return false;
+  await write(async (d) => {
+    await d.runAsync(
+      `UPDATE messages SET box = 'outbox', delivery_status = 'pending', date = ? WHERE id = ? AND box = 'failed'`,
+      Date.now(),
+      row.id,
+    );
+    await refreshThreadsTx([row.thread_key]);
+  });
+  emit('messages');
+  return true;
 }
 
 export async function markThreadRead(key: string): Promise<void> {
@@ -1246,9 +1272,9 @@ export async function spamUnreadCount(): Promise<number> {
 
 export interface AccountBalance {
   accountKey: string;
-  /** bank / wallet: balance; credit card: available limit (same as availableLimitPaise). null = no anchor */
+  /** bank / wallet / loan: balance; credit card: available limit (same as availableLimitPaise). null = no anchor and no transactions */
   balancePaise: number | null;
-  source: 'bank' | 'user' | null;
+  source: 'bank' | 'user' | 'txns' | null;
   anchorAt: number | null;
   estimated: boolean;
   /** the balance is the last stated/entered one and too old to estimate from; ask the user to update it */
@@ -1257,6 +1283,8 @@ export interface AccountBalance {
   outstandingPaise?: number | null;
   excessCreditPaise?: number;
   spentThisMonthPaise: number;
+  /** true when derived purely from local transactions (no bank/user anchor) */
+  derivedFromTxns?: boolean;
   /** extra (v2): account kind, the bank a linked debit card belongs to, latest card statement due */
   kind: AccountKind;
   linkedTo: string | null;
@@ -1342,6 +1370,7 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
       estimated: linkedCard ? false : r.estimated,
       stale: linkedCard ? false : r.stale,
       spentThisMonthPaise: r.spentThisMonthPaise,
+      derivedFromTxns: linkedCard ? false : r.derivedFromTxns,
       kind: a.kind,
       linkedTo: a.linkedTo,
     };

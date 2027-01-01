@@ -211,14 +211,14 @@ describe('debit card links and balances', () => {
     expect((await repo.listAccounts()).find((a) => a.key === 'hdfc:debit_card:6190')).toMatchObject({ linkedTo: null, linkAuto: false });
   });
 
-  it('no anchor: no balance until the user sets one', async () => {
+  it('no anchor with transactions: derives net estimate until the user sets one', async () => {
     await importMessages([m('VM-KOTAKB', 'Sent Rs.150.00 from Kotak Bank AC X5521 to rapido@okaxis on 01-12-26.UPI Ref 634822223333.', T0 + DAY)]);
     const b0 = (await repo.accountBalances(T0 + 2 * DAY))[0];
-    expect(b0).toMatchObject({ balancePaise: null, source: null, spentThisMonthPaise: 15_000 });
+    expect(b0).toMatchObject({ balancePaise: -15_000, source: 'txns', estimated: true, derivedFromTxns: true, spentThisMonthPaise: 15_000 });
     await repo.setUserBalance('kotak:bank:5521', 500_000, T0);
-    expect((await repo.accountBalances(T0 + 2 * DAY))[0]).toMatchObject({ balancePaise: 485_000, source: 'user', estimated: true });
+    expect((await repo.accountBalances(T0 + 2 * DAY))[0]).toMatchObject({ balancePaise: 485_000, source: 'user', estimated: true, derivedFromTxns: false });
     await repo.clearUserBalance('kotak:bank:5521');
-    expect((await repo.accountBalances(T0 + 2 * DAY))[0].balancePaise).toBeNull();
+    expect((await repo.accountBalances(T0 + 2 * DAY))[0]).toMatchObject({ balancePaise: -15_000, source: 'txns', estimated: true });
     await expect(repo.setUserBalance('nope:bank:1', 1)).rejects.toThrow();
   });
 });

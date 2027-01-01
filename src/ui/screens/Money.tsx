@@ -4,10 +4,10 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { isDebitCardKey } from '../../core/accounts';
 import { useLive } from '../../db/events';
-import { CASH_ACCOUNT_KEY, computePortfolioSummary, monthRange, spendByAccount } from '../../db/ledger';
+import { CASH_ACCOUNT_KEY, computePortfolioSummary, computeSectionTotals, monthRange, spendByAccount } from '../../db/ledger';
 import { latestTxnAt, ledgerBetween, listAccounts } from '../../db/repo';
 import { AccountCard } from '../AccountCard';
-import { BalanceSheet, ClubAccountsSheet, LinkSheet } from '../AccountSheets';
+import { ClubAccountsSheet, LinkSheet } from '../AccountSheets';
 import { CategoryIcon, Empty, IconButton, Ionicons, SectionTitle, TopBar, useCardStyle } from '../components';
 import { accountBalances, unassignedCount, type AccountRowV2 } from '../data';
 import { formatPaise, monthLabel } from '../format';
@@ -55,7 +55,6 @@ export function MoneyScreen() {
   const { colors, fonts, radii } = useTheme();
   const cardStyle = useCardStyle();
   const [offset, setOffset] = useState(0);
-  const [balanceFor, setBalanceFor] = useState<AccountRowV2 | null>(null);
   const [linkFor, setLinkFor] = useState<AccountRowV2 | null>(null);
   const [clubFor, setClubFor] = useState<AccountRowV2 | null>(null);
   const range = monthRange(Date.now(), offset);
@@ -95,29 +94,70 @@ export function MoneyScreen() {
   const cards = all.filter((a) => a.kind === 'credit_card');
   const wallets = all.filter((a) => a.kind === 'wallet');
 
-  const portfolio = useMemo(
+  const portfolioInputs = useMemo(
     () =>
-      computePortfolioSummary(
-        all.map((a) => {
-          const b = balances?.get(a.key);
-          return {
-            kind: a.kind,
-            linkedTo: a.linkedTo && bankKeys.has(a.linkedTo) ? a.linkedTo : null,
-            balancePaise: b?.balancePaise ?? null,
-            outstandingPaise: b?.outstandingPaise ?? null,
-            excessCreditPaise: b?.excessCreditPaise ?? 0,
-          };
-        }),
-      ),
+      all.map((a) => {
+        const b = balances?.get(a.key);
+        return {
+          kind: a.kind,
+          linkedTo: a.linkedTo && bankKeys.has(a.linkedTo) ? a.linkedTo : null,
+          balancePaise: b?.balancePaise ?? null,
+          outstandingPaise: b?.outstandingPaise ?? null,
+          excessCreditPaise: b?.excessCreditPaise ?? 0,
+          estimated: !!b?.estimated,
+          derivedFromTxns: !!b?.derivedFromTxns || b?.source === 'txns',
+        };
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [all, balances],
   );
+  const portfolio = useMemo(() => computePortfolioSummary(portfolioInputs), [portfolioInputs]);
+  const sectionTotals = useMemo(() => computeSectionTotals(portfolioInputs), [portfolioInputs]);
 
-  const groups: { title: string; items: AccountRowV2[] }[] = [
-    { title: 'Savings & Debit Accounts', items: [...banks, ...loose] },
-    { title: 'Credit Cards', items: cards },
-    { title: 'Loan Accounts', items: loans },
-    { title: 'Wallets', items: wallets },
+  const fmtSectionTotal = (kind: 'bank' | 'credit_card' | 'loan' | 'wallet'): React.ReactNode => {
+    if (kind === 'bank' && sectionTotals.bankPaise != null) {
+      const v = sectionTotals.bankPaise;
+      return (
+        <Text style={[fonts.heading, { color: v < 0 ? colors.danger : colors.text, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]} testID="section-total-bank">
+          {formatPaise(v, { decimals: false })}
+        </Text>
+      );
+    }
+    if (kind === 'credit_card' && sectionTotals.cardNetOwedPaise != null) {
+      const v = sectionTotals.cardNetOwedPaise;
+      return (
+        <Text
+          style={[fonts.heading, { color: v > 0 ? colors.danger : v < 0 ? colors.success : colors.text, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]}
+          testID="section-total-credit_card"
+        >
+          {v > 0 ? `−${formatPaise(v, { decimals: false })}` : v < 0 ? `+${formatPaise(-v, { decimals: false })}` : formatPaise(0, { decimals: false })}
+        </Text>
+      );
+    }
+    if (kind === 'loan' && sectionTotals.loanOwedPaise != null) {
+      const v = sectionTotals.loanOwedPaise;
+      return (
+        <Text style={[fonts.heading, { color: v > 0 ? colors.danger : colors.text, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]} testID="section-total-loan">
+          {v > 0 ? `−${formatPaise(v, { decimals: false })}` : formatPaise(0, { decimals: false })}
+        </Text>
+      );
+    }
+    if (kind === 'wallet' && sectionTotals.walletPaise != null) {
+      const v = sectionTotals.walletPaise;
+      return (
+        <Text style={[fonts.heading, { color: v < 0 ? colors.danger : colors.text, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]} testID="section-total-wallet">
+          {formatPaise(v, { decimals: false })}
+        </Text>
+      );
+    }
+    return null;
+  };
+
+  const groups: { kind: 'bank' | 'credit_card' | 'loan' | 'wallet'; title: string; items: AccountRowV2[] }[] = [
+    { kind: 'bank', title: 'Savings & Debit Accounts', items: [...banks, ...loose] },
+    { kind: 'credit_card', title: 'Credit Cards', items: cards },
+    { kind: 'loan', title: 'Loan Accounts', items: loans },
+    { kind: 'wallet', title: 'Wallets', items: wallets },
   ];
 
   const netNeg = portfolio.netWorthPaise < 0;
@@ -164,9 +204,18 @@ export function MoneyScreen() {
               {formatPaise(portfolio.netWorthPaise, { decimals: false })}
             </Text>
           </View>
-          {portfolio.accountsWithoutBalance > 0 ? (
-            <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>
-              {portfolio.accountsWithoutBalance} {portfolio.accountsWithoutBalance === 1 ? 'account has' : 'accounts have'} no balance set yet
+          {portfolio.estimatedAccountCount > 0 || portfolio.accountsWithoutBalance > 0 ? (
+            <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }} testID="money-balance-note">
+              {[
+                portfolio.estimatedAccountCount > 0
+                  ? `${portfolio.estimatedAccountCount} ${portfolio.estimatedAccountCount === 1 ? 'account estimated' : 'accounts estimated'} from transactions`
+                  : null,
+                portfolio.accountsWithoutBalance > 0
+                  ? `${portfolio.accountsWithoutBalance} ${portfolio.accountsWithoutBalance === 1 ? 'account has' : 'accounts have'} no balance yet`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
           ) : null}
         </EnterView>
@@ -178,7 +227,7 @@ export function MoneyScreen() {
         {groups.map((g) =>
           g.items.length ? (
             <View key={g.title}>
-              <SectionTitle>{g.title}</SectionTitle>
+              <SectionTitle right={fmtSectionTotal(g.kind)}>{g.title}</SectionTitle>
               {g.items.map((a) => (
                 <EnterView key={a.key} index={enterIndex++}>
                   <AccountCard
@@ -186,7 +235,6 @@ export function MoneyScreen() {
                     balance={balances?.get(a.key)}
                     cards={nested.get(a.key)}
                     onPress={() => nav.navigate('Statement', { accountKey: a.key })}
-                    onSetBalance={() => setBalanceFor(a)}
                     onLink={setLinkFor}
                     onManageClub={() => setClubFor(a)}
                   />
@@ -231,7 +279,6 @@ export function MoneyScreen() {
           <Ionicons name="chevron-forward" size={20} color={colors.primary} />
         </PressableScale>
       </ScrollView>
-      <BalanceSheet account={balanceFor} balance={balanceFor ? balances?.get(balanceFor.key) : undefined} onClose={() => setBalanceFor(null)} />
       <LinkSheet card={linkFor} banks={banks} onClose={() => setLinkFor(null)} />
       <ClubAccountsSheet account={clubFor} allAccounts={all} onClose={() => setClubFor(null)} />
     </View>

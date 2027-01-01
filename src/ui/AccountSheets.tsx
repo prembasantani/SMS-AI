@@ -19,6 +19,8 @@ export function BalanceSheet({ account, balance, onClose }: { account: AccountRo
   }, [account, balance]);
   const paise = parseRupees(text);
   const card = account?.kind === 'credit_card';
+  const loan = account?.kind === 'loan';
+  const title = card ? 'Set available limit' : loan ? 'Set loan balance owed' : 'Set current balance';
 
   const save = async () => {
     if (!account || paise == null) return;
@@ -36,13 +38,15 @@ export function BalanceSheet({ account, balance, onClose }: { account: AccountRo
   };
 
   return (
-    <Sheet visible={!!account} onClose={onClose} title={card ? 'Set available limit' : 'Set current balance'} testID="balance-sheet">
+    <Sheet visible={!!account} onClose={onClose} title={title} testID="balance-sheet">
       <View style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
         <Text style={{ color: colors.textMuted, lineHeight: 20 }}>
           {account ? accountName(account) : ''}:{' '}
           {card
             ? 'enter the limit you can still spend now. Card spends and payments from SMS move it from here, and a limit stated by the bank replaces it.'
-            : 'enter what the account holds now. New transactions from bank SMS move it from here, and a balance stated by the bank replaces it.'}
+            : loan
+              ? 'enter the remaining amount owed on this loan. Payments and charges from SMS move it from here.'
+              : 'enter what the account holds now. New transactions from bank SMS move it from here, and a balance stated by the bank replaces it.'}
         </Text>
         <View style={[styles.field, { borderColor: paise == null && text ? colors.danger : colors.primary, borderRadius: Math.min(radii.button, 14), backgroundColor: colors.surfaceAlt }]}>
           <Text style={[fonts.display, { color: colors.textMuted, fontSize: 26 }]}>₹</Text>
@@ -102,6 +106,68 @@ export function LinkSheet({ card, banks, onClose }: { card: AccountRowV2 | null;
         <SheetRow key={b.key} icon="business-outline" label={accountName(b)} selected={card?.linkedTo === b.key} onPress={() => void run(b.key)} testID={`link-to-${b.key}`} />
       ))}
       {card?.linkedTo ? <SheetRow icon="unlink-outline" label="Unlink" destructive onPress={() => void run(null)} testID="link-unlink" /> : null}
+    </Sheet>
+  );
+}
+
+/** Standalone rename sheet: works for any account without requiring clubbing. */
+export function RenameAccountSheet({ account, onClose }: { account: AccountRowV2 | null; onClose: () => void }) {
+  const { colors, radii } = useTheme();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (account) setText(displayAccountIssuer(account));
+  }, [account]);
+
+  const trimmed = text.trim();
+  const save = async () => {
+    if (!account || !trimmed) return;
+    setBusy(true);
+    try {
+      await renameAccount(account.key, trimmed === account.issuer_name ? null : trimmed);
+      toast(`Renamed to ${trimmed}`);
+      onClose();
+    } catch (e) {
+      info('Could not rename', errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet visible={!!account} onClose={onClose} title="Rename account" testID="rename-sheet">
+      <View style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
+        <Text style={{ color: colors.textMuted, lineHeight: 20 }}>
+          {account ? `${account.issuer_name}${account.last ? ` ••${account.last}` : ''}: ` : ''}
+          give this account a name you recognise. This changes its label across Money, ledger headers, pickers, and transactions without changing its account key.
+        </Text>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder={account?.issuer_name ?? 'Account name'}
+          placeholderTextColor={colors.textMuted}
+          autoFocus
+          style={[styles.nameInput, { marginTop: 14, color: colors.text, backgroundColor: colors.surfaceAlt, borderColor: colors.primary, borderRadius: Math.min(radii.button, 12) }]}
+          accessibilityLabel="Account name"
+          testID="rename-input"
+          onSubmitEditing={() => void save()}
+        />
+        <Button title="Save name" icon="checkmark" onPress={() => void save()} disabled={!trimmed || busy} busy={busy} style={{ marginTop: 16 }} testID="rename-save" />
+        {account?.displayName ? (
+          <Button
+            title={`Reset to ${account.issuer_name}`}
+            variant="text"
+            style={{ marginTop: 4 }}
+            testID="rename-reset"
+            onPress={async () => {
+              await renameAccount(account.key, null);
+              toast(`Reset to ${account.issuer_name}`);
+              onClose();
+            }}
+          />
+        ) : null}
+      </View>
     </Sheet>
   );
 }

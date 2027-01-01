@@ -7,7 +7,7 @@ import Svg, { Path } from 'react-native-svg';
 
 import { useLive } from '../../db/events';
 import { native, smsAvailable, type SimInfo } from '../../db/native';
-import { deleteMessages, deleteThread, getThread, listMessages, markThreadRead, setBlocked, type MessageRow } from '../../db/repo';
+import { deleteMessages, deleteThread, getThread, listMessages, markThreadRead, retryMessage, setBlocked, type MessageRow } from '../../db/repo';
 import { syncNow } from '../../db/sync';
 import { Avatar, categoryOf, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow } from '../components';
 import { isMine } from '../data';
@@ -16,7 +16,7 @@ import { dayHeader, formatPaise, isSameDay, splitOtp, time12 } from '../format';
 import { PressableScale, useSpringValue } from '../motion';
 import type { RootProps } from '../navTypes';
 import { useTheme } from '../theme';
-import { alpha } from '../themes';
+import { alpha, readable } from '../themes';
 import { TxnSheet } from '../TxnSheet';
 
 const PAGE = 100;
@@ -65,6 +65,7 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const [txnId, setTxnId] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [sims, setSims] = useState<SimInfo[]>([]);
   const [subId, setSubId] = useState<number>(-1);
 
@@ -258,6 +259,29 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
       />
 
       <Sheet visible={!!selected} onClose={() => setSelected(null)} testID="message-actions">
+        {selected?.isMine && selected.box === 'failed' && selected.source === 'device' ? (
+          <SheetRow
+            icon="refresh-outline"
+            label={retryingId === selected.id ? 'Retrying…' : 'Retry'}
+            sub="Resend this message using the same row"
+            testID="message-retry"
+            onPress={async () => {
+              const m = selected!;
+              if (retryingId) return;
+              setSelected(null);
+              setRetryingId(m.id);
+              try {
+                const ok = await retryMessage(m.id);
+                if (ok) toast('Retrying…');
+                else info('Could not retry', 'This message is already retrying or is no longer failed.');
+              } catch (e) {
+                info('Could not retry', errorText(e));
+              } finally {
+                setRetryingId(null);
+              }
+            }}
+          />
+        ) : null}
         <SheetRow icon="copy-outline" label="Copy text" testID="message-copy" onPress={() => { const m = selected!; setSelected(null); void copy(m.body, 'Message'); }} />
         {selected?.otp ? (
           <SheetRow icon="keypad-outline" label={`Copy OTP ${selected.otp}`} testID="message-copy-otp" onPress={() => { const m = selected!; setSelected(null); void copy(m.otp!, `OTP ${m.otp}`); }} />
@@ -314,13 +338,18 @@ const Bubble = memo(function Bubble({
   const { mine, first, last } = pos;
   const otp = splitOtp(m.body, m.otp);
   const failed = m.box === 'failed';
+  const sending = m.box === 'outbox' || m.box === 'queued';
+  const delivered = mine && !failed && !sending && m.delivery_status === 'delivered';
+  const statusText = mine ? (failed ? 'Not sent' : sending ? 'Sending…' : delivered ? 'Delivered' : 'Sent') : null;
+  const statusIcon = mine ? (failed ? 'alert-circle-outline' : sending ? 'time-outline' : delivered ? 'checkmark-done' : 'checkmark') : null;
   const bg = mine ? colors.bubbleOut : colors.bubbleIn;
   const fg = mine ? colors.onBubbleOut : colors.onBubbleIn;
   const muted = mine ? colors.onBubbleOutMuted : colors.textMuted;
   const hi = mine ? colors.onBubbleOut : colors.primary;
   const r = radii.bubble;
   const small = Math.min(6, r);
-  const timeLabel = `${time12(m.date)}${failed ? ' · Not sent' : m.box === 'outbox' ? ' · Sending' : ''}`;
+  const timeLabel = `${time12(m.date)}${statusText ? ` · ${statusText}` : ''}`;
+  const statusColor = failed ? readable(colors.danger, bg) : delivered ? fg : muted;
   const auto = !m.txn_acct_edited && (m.txn_match === 'suffix' || m.txn_match === 'only-candidate');
   const corners = mine
     ? { borderTopRightRadius: first ? r : small, borderBottomRightRadius: small, borderTopLeftRadius: r, borderBottomLeftRadius: r }
@@ -333,8 +362,8 @@ const Bubble = memo(function Bubble({
         onLongPress={() => onLongPress(m)}
         delayLongPress={300}
         accessibilityRole="text"
-        accessibilityLabel={`${mine ? 'Sent' : 'Received'} at ${time12(m.date)}: ${m.body}`}
-        accessibilityHint="Long press for copy and delete"
+        accessibilityLabel={`${mine ? `Outgoing, ${statusText ?? 'Sent'}` : 'Received'} at ${time12(m.date)}: ${m.body}`}
+        accessibilityHint={failed ? 'Long press to retry, copy or delete' : 'Long press for copy and delete'}
         testID={`message-${m.id}`}
         style={[styles.bubble, corners, { backgroundColor: bg }, !mine && styles.inShadow, !mine && { shadowColor: colors.shadow }]}
       >
@@ -349,8 +378,8 @@ const Bubble = memo(function Bubble({
           ) : (
             m.body
           )}
-          {/* reserves room for the time on the last line */}
-          <Text style={styles.timeSpacer}>{`   ${timeLabel}`}</Text>
+          {/* reserves room for the time + status icon on the last line */}
+          <Text style={styles.timeSpacer}>{`     ${timeLabel}`}</Text>
         </Text>
         {m.otp || (m.txn_id && m.txn_amount != null) ? (
           <View style={styles.bubbleChips}>
@@ -390,7 +419,18 @@ const Bubble = memo(function Bubble({
             ) : null}
           </View>
         ) : null}
-        <Text style={[styles.time, { color: failed ? colors.danger : muted }]}>{timeLabel}</Text>
+        <View style={styles.timeRow} pointerEvents="none">
+          <Text style={[styles.timeText, { color: statusColor }]}>{timeLabel}</Text>
+          {statusIcon ? (
+            <Ionicons
+              name={statusIcon}
+              size={13}
+              color={statusColor}
+              style={{ marginLeft: 3 }}
+              accessibilityLabel={statusText ?? undefined}
+            />
+          ) : null}
+        </View>
       </Pressable>
     </View>
   );
@@ -405,7 +445,8 @@ const styles = StyleSheet.create({
   inShadow: { elevation: 1, shadowOpacity: 0.06, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
   tail: { position: 'absolute', bottom: 0 },
   timeSpacer: { fontSize: 11, color: 'transparent' },
-  time: { position: 'absolute', right: 10, bottom: 6, fontSize: 11 },
+  timeRow: { position: 'absolute', right: 10, bottom: 6, flexDirection: 'row', alignItems: 'center' },
+  timeText: { fontSize: 11 },
   bubbleChips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginBottom: 14, gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 10, minHeight: 36 },
   auto: { fontSize: 10, fontWeight: '800', borderWidth: 1, borderRadius: 4, paddingHorizontal: 4, marginLeft: 6, textTransform: 'uppercase' },

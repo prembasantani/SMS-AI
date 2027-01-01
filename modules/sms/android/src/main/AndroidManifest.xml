@@ -98,6 +98,7 @@
 
     <!-- Internal only. -->
     <receiver android:name="com.prem.khata.sms.SmsSentReceiver" android:exported="false" />
+    <receiver android:name="com.prem.khata.sms.SmsDeliveredReceiver" android:exported="false" />
     <receiver android:name="com.prem.khata.sms.NotificationActionReceiver" android:exported="false" />
     <receiver android:name="com.prem.khata.sms.AlarmReceiver" android:exported="false" />
     <!-- exported=false still receives broadcasts sent by the system (BOOT_COMPLETED is protected). -->

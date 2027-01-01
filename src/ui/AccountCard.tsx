@@ -29,11 +29,13 @@ export function accountTint(a: Pick<AccountRow, 'issuer_id' | 'issuer_name' | 'k
   return brandColor(a.issuer_name) ?? colorFor(a.issuer_id || a.key);
 }
 
-/** "as per bank SMS · 30 Dec", "≈ estimated since 30 Dec", "set by you · 2 Jan". */
+/** "as per bank SMS · 30 Dec", "≈ estimated from transactions", "≈ estimated since 30 Dec", "set by you · 2 Jan". */
 export function balanceSource(b: AccountBalance | undefined): string | null {
-  if (!b || b.balancePaise == null) return null;
+  if (!b) return null;
+  if (b.balancePaise == null && b.outstandingPaise == null) return null;
   const at = b.anchorAt != null ? dayMonth(b.anchorAt) : null;
-  if (b.stale) return `last known${at ? ` · ${dayMonth(b.anchorAt!)}` : ''} · tap Update`;
+  if (b.source === 'txns' || b.derivedFromTxns) return `≈ estimated from transactions${at ? ` · last ${at}` : ''}`;
+  if (b.stale) return `last known${at ? ` · ${dayMonth(b.anchorAt!)}` : ''}`;
   if (b.estimated) return `≈ estimated${at ? ` from ${b.source === 'user' ? 'your entry' : 'bank SMS'} of ${at}` : ''}`;
   if (b.source === 'user') return `set by you${at ? ` · ${at}` : ''}`;
   return `as per bank SMS${at ? ` · ${at}` : ''}`;
@@ -94,15 +96,19 @@ export function AccountCard({
   const isNegative = !isCard && amount != null && amount < 0;
   const excess = isCard ? (balance?.excessCreditPaise ?? (balance?.outstandingPaise != null && balance.outstandingPaise < 0 ? -balance.outstandingPaise : 0)) : 0;
   const outstanding = isCard ? balance?.outstandingPaise ?? null : null;
+  const hasCardNumber = isCard && (amount != null || outstanding != null);
+  const derivedTxns = balance?.source === 'txns' || !!balance?.derivedFromTxns;
   const source = isCard
     ? amount != null
       ? `available · ${balance?.estimated ? '≈ estimated' : 'as per bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
-      : null
+      : outstanding != null
+        ? balanceSource(balance)
+        : null
     : balanceSource(balance);
   const amountColor = isLoan ? colors.danger : isNegative ? colors.danger : colors.text;
   const label = [
     `${issuerDisplay} ${kindLabel(a.kind, a.key)}${a.last ? ` ending ${a.last}` : ''}.`,
-    amount != null ? `${isCard ? 'Available limit' : isLoan ? 'Balance owed' : 'Balance'} ${formatPaise(amount)}, ${source}.` : 'No balance yet.',
+    amount != null ? `${isCard ? 'Available limit' : isLoan ? 'Balance owed' : 'Balance'} ${formatPaise(amount)}, ${source}.` : !hasCardNumber ? 'No balance yet.' : '',
     isCard && excess > 0 ? `Excess credit ${formatPaise(excess)}.` : isCard && outstanding != null ? `Outstanding ${formatPaise(outstanding)}.` : '',
     spent ? `Spent ${formatPaise(spent)} this month.` : '',
   ].join(' ');
@@ -134,6 +140,17 @@ export function AccountCard({
               {formatPaise(amount)}
             </Text>
           </View>
+        ) : isCard && outstanding != null ? (
+          <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+            <Text style={[fonts.display, { color: excess > 0 ? colors.success : outstanding > 0 ? colors.danger : colors.text, fontSize: 18 }]} testID={`balance-${a.key}`}>
+              {derivedTxns ? '≈ ' : ''}
+              {excess > 0 ? `+${formatPaise(excess)}` : `${outstanding > 0 ? '−' : ''}${formatPaise(outstanding)}`}
+            </Text>
+          </View>
+        ) : !hasCardNumber ? (
+          <Text style={{ color: colors.textMuted, fontSize: 12, flexShrink: 0 }} testID={`no-balance-${a.key}`}>
+            No balance yet
+          </Text>
         ) : null}
       </View>
 
@@ -189,16 +206,22 @@ export function AccountCard({
       {amount == null && !isCard ? (
         <View style={[styles.line, { borderTopColor: colors.border }]}>
           <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>
-            Spent <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(spent, { decimals: false })}</Text> this month
+            {spent ? (
+              <>
+                Spent <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(spent, { decimals: false })}</Text> this month
+              </>
+            ) : (
+              'No balance or transactions yet'
+            )}
           </Text>
-          {onSetBalance ? <Button title="Set balance" variant="tonal" icon="create-outline" compact onPress={onSetBalance} testID={`set-balance-${a.key}`} /> : null}
+          {onSetBalance ? <Button title={isLoan ? 'Set owed' : 'Set balance'} variant="tonal" icon="create-outline" compact onPress={onSetBalance} testID={`set-balance-${a.key}`} /> : null}
         </View>
-      ) : isNegative && onSetBalance ? (
+      ) : isNegative && !derivedTxns ? (
         <View style={[styles.line, { borderTopColor: colors.border }]}>
           <Text style={{ color: colors.danger, fontSize: 12, flex: 1 }}>
-            Below zero — some alerts may be missing. Tap to review or update.
+            Below zero — some alerts may be missing. {onSetBalance ? 'Review or update.' : 'Open ledger to inspect or update.'}
           </Text>
-          <Button title="Update" variant="tonal" icon="create-outline" compact onPress={onSetBalance} testID={`update-balance-${a.key}`} />
+          {onSetBalance ? <Button title="Update" variant="tonal" icon="create-outline" compact onPress={onSetBalance} testID={`update-balance-${a.key}`} /> : null}
         </View>
       ) : !isCard && balance?.stale && onSetBalance ? (
         <View style={[styles.line, { borderTopColor: colors.border }]}>

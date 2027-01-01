@@ -56,6 +56,7 @@ interface NativeKhataSms {
   hasPermissions(): Promise<boolean>;
   getMessages(options: { sinceDate: number; beforeDate: number; limit: number }): Promise<DeviceSms[]>;
   sendSms(address: string, body: string, subId: number): Promise<void>;
+  retrySms(messageId: string): Promise<boolean>;
   markThreadRead(threadId: string): Promise<void>;
   deleteMessages(ids: string[]): Promise<number>;
   getSims(): Promise<SimInfo[]>;
@@ -119,6 +120,10 @@ const Sms: SmsModule & SmsModuleExtras = {
   sendSms: async (address, body, subId) => {
     if (!native) throw new Error('SMS is not available on this platform');
     await native.sendSms(address, body, Number.isInteger(subId) ? subId : -1);
+  },
+  retrySms: async (messageId) => {
+    if (!native) throw new Error('SMS is not available on this platform');
+    return native.retrySms(String(messageId));
   },
 
   markThreadRead: async (threadId) => {

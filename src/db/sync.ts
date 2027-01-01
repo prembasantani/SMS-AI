@@ -75,6 +75,7 @@ interface Incoming {
   read: boolean;
   box: string;
   subId: number;
+  deliveryStatus: string | null;
 }
 
 interface IngestOptions {
@@ -344,9 +345,9 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
     let count = 0;
     const insert = await d.prepareAsync(
       `INSERT OR IGNORE INTO messages (id, fp, source, device_id, device_thread_id, thread_key, address, body, date, read,
-         box, sub_id, bucket, type, sender_name, otp, parsed_by, confidence)
+         box, sub_id, bucket, type, sender_name, otp, parsed_by, confidence, delivery_status)
        VALUES ($id, $fp, $source, $device_id, $device_thread_id, $thread_key, $address, $body, $date, $read,
-         $box, $sub_id, $bucket, $type, $sender_name, $otp, $parsed_by, $confidence)`,
+         $box, $sub_id, $bucket, $type, $sender_name, $otp, $parsed_by, $confidence, $delivery_status)`,
     );
     const touched = new Set<string>();
     try {
@@ -370,10 +371,31 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
           $otp: p.a.otp,
           $parsed_by: p.a.parsedBy ?? null,
           $confidence: p.a.confidence ?? null,
+          $delivery_status: p.m.deliveryStatus,
         });
         if (res.changes === 0) {
-          // already imported: only the read flag can change on the device side
-          const r = await d.runAsync('UPDATE messages SET read = ? WHERE fp = ? AND read <> ?', p.m.read ? 1 : 0, p.fp, p.m.read ? 1 : 0);
+          // Already imported: update mutable device fields (read, box, date, delivery_status) in place
+          // so outbox -> sent -> delivered and failed -> retry -> outbox never create duplicate rows.
+          const readInt = p.m.read ? 1 : 0;
+          const deliv = p.m.deliveryStatus;
+          const r =
+            p.m.source === 'device'
+              ? await d.runAsync(
+                  `UPDATE messages SET read = ?, box = ?, date = ?, sub_id = ?, delivery_status = COALESCE(?, delivery_status)
+                   WHERE id = ? AND (read <> ? OR box <> ? OR date <> ? OR sub_id <> ? OR COALESCE(delivery_status, '') <> COALESCE(?, delivery_status, ''))`,
+                  readInt,
+                  p.m.box,
+                  p.m.date,
+                  p.m.subId,
+                  deliv,
+                  p.id,
+                  readInt,
+                  p.m.box,
+                  p.m.date,
+                  p.m.subId,
+                  deliv,
+                )
+              : await d.runAsync('UPDATE messages SET read = ? WHERE fp = ? AND read <> ?', readInt, p.fp, readInt);
           if (r.changes > 0) touched.add(p.threadKey);
           continue;
         }
@@ -424,6 +446,7 @@ function fromDevice(s: DeviceSms): Incoming | null {
     read: s.read,
     box: s.type,
     subId: s.subId ?? -1,
+    deliveryStatus: s.deliveryStatus ?? null,
   };
 }
 
@@ -616,6 +639,7 @@ export function loadDemoData(): Promise<void> {
         read: s.date < newest - 2 * 86_400_000,
         box: 'inbox',
         subId: -1,
+        deliveryStatus: null,
       }));
       await ingest(batch, { overrides, autoNotify: false });
       processed += part.length;
@@ -716,6 +740,7 @@ async function reanalyzeJob(): Promise<void> {
           read: r.read === 1,
           box: r.box,
           subId: r.sub_id,
+          deliveryStatus: null,
         };
         analysed.push({ r, m, a: analyseSafe(m, overrides) });
         if (i % 100 === 99) await yieldToUi();
@@ -771,7 +796,7 @@ async function upgradeParserIfNeeded(): Promise<void> {
  * ingested like a device or demo row, then the account resolution pass runs.
  */
 export async function importMessages(
-  list: Array<RawSms & { box?: 'inbox' | 'sent' | 'outbox' | 'failed'; read?: boolean; threadId?: string }>,
+  list: Array<RawSms & { box?: 'inbox' | 'sent' | 'outbox' | 'failed'; read?: boolean; threadId?: string; deliveryStatus?: 'none' | 'pending' | 'delivered' | 'failed' | null }>,
   source: 'device' | 'demo' = 'device',
 ): Promise<number> {
   const overrides = await listOverrides();
@@ -786,6 +811,7 @@ export async function importMessages(
       read: s.read ?? true,
       box: s.box ?? 'inbox',
       subId: -1,
+      deliveryStatus: s.deliveryStatus ?? null,
     })),
     { overrides, autoNotify: false },
   );

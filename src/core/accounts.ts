@@ -182,18 +182,32 @@ export function hintFromRef(ref: AccountRef): AccountHint {
   return { issuerId: ref.issuerId, kind: ref.isDebitCard ? 'debit_card' : ref.kind, last: ref.last };
 }
 
+const VPA_HANDLE_RE = /\b[a-z0-9][a-z0-9._-]{0,64}@[a-z][a-z0-9.]{1,32}\b/gi;
+
 export function signatureIssuer(text: string): Issuer | null {
-  const tail = text.slice(-40);
+  const clean = text.includes('@') ? text.replace(VPA_HANDLE_RE, (m) => ' '.repeat(m.length)) : text;
+  const tail = clean.slice(-40);
   const hits = issuersInText(tail);
   if (hits.length && /^[\s\-–,.]*(?:regards,?|team|thanks?,?|-)?[\s\-–]*$/i.test(tail.slice(0, hits[hits.length - 1].index).slice(-12)))
     return hits[hits.length - 1].issuer;
   // "... -SBI" / "- Axis Bank"
-  const m = /[-–]\s*([A-Za-z ]{2,30})\.?\s*$/.exec(text);
+  const m = /[-–]\s*([A-Za-z ]{2,30})\.?\s*$/.exec(clean);
   if (m) {
     const h = issuersInText(m[1]);
     if (h.length) return h[0].issuer;
   }
   return null;
+}
+
+/** Trailing unknown bank signature like "-TBSB Bank" (generic, not tied to any hardcoded user bank). */
+export function signatureBankIssuer(text: string): Issuer | null {
+  const clean = text.includes('@') ? text.replace(VPA_HANDLE_RE, (m) => ' '.repeat(m.length)) : text;
+  const m = /[-–]\s*([A-Z][A-Za-z0-9 .&]{1,24}\s+Bank)\b\.?\s*$/.exec(clean);
+  if (!m) return null;
+  const name = m[1].replace(/\s+/g, ' ').trim();
+  const slug = name.toLowerCase().replace(/\s+bank$/, '').replace(/[^a-z0-9]+/g, '');
+  if (!slug || slug.length < 2) return null;
+  return { id: slug, name, kinds: ['bank'], headers: [], body: new RegExp(`\\b${slug}\\b`, 'i') };
 }
 
 /** Picks the account the alert is about, or null (needs review). Never invents one. */
@@ -213,7 +227,7 @@ export function resolveAccount(inp: ResolveInput): Resolved {
     if (m.kind === 'loan') continue;
     let issuer: Issuer | null = null;
     if (senderIssuer && !senderIssuer.upiApp) issuer = senderIssuer;
-    else if (senderIssuer?.upiApp || senderUnknown) issuer = m.namedIssuer ?? (senderUnknown ? signatureIssuer(text) : null);
+    else if (senderIssuer?.upiApp || senderUnknown) issuer = m.namedIssuer ?? (senderUnknown ? signatureIssuer(text) ?? signatureBankIssuer(text) : null);
     const hint: AccountHint = { issuerId: issuer?.id ?? '', kind: hintKindOf(m.kind), last: m.last };
     const fail = (reason: string): Resolved => ({ account: null, unresolvedReason: reason, hint });
     const ok = (account: AccountRef): Resolved => ({ account, unresolvedReason: null, hint: hintFromRef(account) });

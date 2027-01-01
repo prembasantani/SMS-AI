@@ -256,4 +256,7 @@ export const MIGRATIONS: string[] = [
   );
   ALTER TABLE account_state ADD COLUMN display_name TEXT;
   `,
+  `
+  ALTER TABLE messages ADD COLUMN delivery_status TEXT;
+  `,
 ];

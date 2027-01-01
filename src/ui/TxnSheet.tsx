@@ -1,24 +1,26 @@
 import { useNavigation } from '@react-navigation/native';
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { CATEGORIES } from '../core';
 import { useLive } from '../db/events';
 import { CASH_ACCOUNT_KEY } from '../db/ledger';
 import { deleteCash, getTxn, listAccounts, saveTxnEdits } from '../db/repo';
-import { Button, categoryOf, Chip, SectionTitle, Sheet, type IconName } from './components';
+import { Button, categoryOf, Chip, Ionicons, SectionTitle, Sheet, type IconName } from './components';
 import { confirm, errorText, info, toast } from './dialogs';
 import { accountName, debitCardTitle } from './AccountCard';
 import { formatPaise, stamp } from './format';
 import { isAutoMatched } from './data';
+import { PressableScale } from './motion';
 import { useTheme } from './theme';
+import { readable } from './themes';
 
 /**
  * Transaction details: draft changes locally (0 ms taps) with clean neutral category blocks,
  * then persist everything in one SQLite transaction when the user taps Save.
  */
 export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: () => void }) {
-  const { colors } = useTheme();
+  const { colors, radii, fonts } = useTheme();
   const nav = useNavigation();
   const [draftCat, setDraftCat] = useState<string | null>(null);
   const [draftAcct, setDraftAcct] = useState<string | null | undefined>(undefined);
@@ -173,15 +175,47 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
             </>
           ) : null}
 
-          <Button
-            title="Save"
-            icon="checkmark"
-            disabled={!dirty}
-            busy={saving}
+          <PressableScale
             onPress={() => void save()}
-            style={{ marginTop: 14 }}
+            disabled={!dirty || saving}
+            accessibilityRole="button"
+            accessibilityLabel={saving ? 'Saving changes' : dirty ? 'Save changes' : 'No changes to save'}
+            accessibilityState={{ disabled: !dirty || saving, busy: saving }}
             testID="txn-save"
-          />
+            scaleTo={0.97}
+            pressedStyle={{ backgroundColor: colors.accent }}
+            style={[
+              styles.saveBtn,
+              {
+                borderRadius: radii.button,
+                backgroundColor: dirty || saving ? colors.primary : colors.surfaceAlt,
+                borderColor: dirty || saving ? colors.primary : colors.border,
+              },
+            ]}
+          >
+            {saving ? (
+              <ActivityIndicator color={colors.onPrimary} size="small" style={{ marginRight: 8 }} />
+            ) : (
+              <Ionicons
+                name={dirty ? 'checkmark-circle' : 'checkmark'}
+                size={18}
+                color={dirty ? colors.onPrimary : readable(colors.textMuted, colors.surfaceAlt)}
+                style={{ marginRight: 8 }}
+              />
+            )}
+            <Text
+              style={[
+                fonts.heading,
+                {
+                  color: dirty || saving ? colors.onPrimary : readable(colors.textMuted, colors.surfaceAlt),
+                  fontSize: 15,
+                  letterSpacing: 0.2,
+                },
+              ]}
+            >
+              {saving ? 'Saving…' : dirty ? 'Save changes' : 'Save'}
+            </Text>
+          </PressableScale>
 
           {!manual && t.thread_key ? (
             <Button
@@ -241,4 +275,5 @@ const styles = StyleSheet.create({
   body: { marginTop: 12, padding: 10, borderRadius: 8, fontSize: 13, lineHeight: 18 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap' },
   switchRow: { flexDirection: 'row', alignItems: 'center', minHeight: 48, marginTop: 4 },
+  saveBtn: { minHeight: 50, paddingHorizontal: 20, marginTop: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5 },
 });

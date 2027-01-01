@@ -169,6 +169,7 @@ class KhataSmsModule : Module() {
             "read" to r.read,
             "type" to type,
             "subId" to r.subId,
+            "deliveryStatus" to DeliveryStatus.statusName(r.status),
           )
         }
     }
@@ -183,6 +184,18 @@ class KhataSmsModule : Module() {
         throw CodedException("E_SEND", e.message ?: "send failed", e)
       }
       Unit
+    }
+
+    AsyncFunction("retrySms") { messageId: String ->
+      if (!granted(Manifest.permission.SEND_SMS)) throw CodedException("E_PERMISSION", "SEND_SMS not granted", null)
+      val id = messageId.toLongOrNull() ?: throw CodedException("E_INVALID", "invalid message id", null)
+      try {
+        SmsSender.retry(context, id)
+      } catch (e: IllegalStateException) {
+        throw CodedException("E_RETRY", e.message ?: "cannot retry message", e)
+      } catch (e: Exception) {
+        throw CodedException("E_SEND", e.message ?: "retry failed", e)
+      }
     }
 
     AsyncFunction("markThreadRead") { threadId: String ->

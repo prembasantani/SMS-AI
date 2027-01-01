@@ -317,9 +317,10 @@ export interface BalanceInput {
 }
 
 export interface BalanceResult {
-  /** bank / wallet: the balance; cards: the available limit. null = no anchor */
+  /** bank / wallet / loan: computed balance; cards: available limit (null when no limit anchor). null = no anchor and no transactions */
   balancePaise: number | null;
-  source: 'bank' | 'user' | null;
+  /** 'bank' = stated by bank SMS, 'user' = entered by user, 'txns' = accumulated from transactions only (no anchor), null = no data */
+  source: 'bank' | 'user' | 'txns' | null;
   anchorAt: number | null;
   estimated: boolean;
   /**
@@ -329,11 +330,13 @@ export interface BalanceResult {
    */
   stale: boolean;
   availableLimitPaise: number | null;
-  /** credit cards: totalLimit - availableLimit. > 0 means owed (liability); < 0 means overpaid/excess credit */
+  /** credit cards: totalLimit - availableLimit, or net debit - credit when unanchored. > 0 owed (liability); < 0 excess credit */
   outstandingPaise: number | null;
-  /** credit cards: positive excess credit when availableLimit > totalLimit (0 otherwise) */
+  /** credit cards: positive excess credit when availableLimit > totalLimit or payments > spends (0 otherwise) */
   excessCreditPaise: number;
   spentThisMonthPaise: number;
+  /** true when this balance/outstanding was derived purely from transactions without a bank/user anchor */
+  derivedFromTxns: boolean;
 }
 
 /** An anchor older than this, with transactions after it, is too old to estimate from. */
@@ -342,8 +345,13 @@ export const STALE_ANCHOR_MS = 45 * 24 * 60 * 60 * 1000;
 /**
  * One balance per account. Anchor = the latest value the bank stated, or the user's entry if that is newer. Then
  * anchor + credits after it − debits after it, skipping duplicates and excluded alerts; transfers count
- * because money moved. `estimated` when anything was added after the anchor. Integer paise throughout.
- * Negative bank/wallet estimates are preserved so missing alerts are surfaced to the user in red.
+ * because money moved. `estimated` when anything was added after the anchor.
+ *
+ * When NO anchor exists but the account has counted transactions, computes the accumulated net movement
+ * (credits − debits) with `source: 'txns'`, `estimated: true`, `derivedFromTxns: true` so every account with
+ * activity displays a real computed figure rather than hiding behind "Set balance". For credit cards without
+ * a total limit anchor, `outstandingPaise` = debits − credits. An account with neither anchor nor transactions
+ * returns null (never a fake ₹0).
  */
 export function computeBalance(inp: BalanceInput): BalanceResult {
   const want: StatedValue['kind'] = inp.isCard ? 'limit' : 'balance';
@@ -364,11 +372,21 @@ export function computeBalance(inp: BalanceInput): BalanceResult {
     source = 'user';
   }
   let spent = 0;
-  for (const t of inp.txns) if (t.spend && t.counts && t.occurredAt >= inp.month.start && t.occurredAt < inp.month.end) spent += t.amountPaise;
+  let countedTxns = 0;
+  let netTxns = 0;
+  let latestTxnAt: number | null = null;
+  for (const t of inp.txns) {
+    if (!t.counts) continue;
+    countedTxns += 1;
+    netTxns += t.direction === 'credit' ? t.amountPaise : -t.amountPaise;
+    if (latestTxnAt == null || t.occurredAt > latestTxnAt) latestTxnAt = t.occurredAt;
+    if (t.spend && t.occurredAt >= inp.month.start && t.occurredAt < inp.month.end) spent += t.amountPaise;
+  }
 
   let value: number | null = null;
   let estimated = false;
   let stale = false;
+  let derivedFromTxns = false;
   if (anchor) {
     value = anchor.paise;
     let latest = anchor.at;
@@ -383,23 +401,41 @@ export function computeBalance(inp: BalanceInput): BalanceResult {
       estimated = false;
       stale = true;
     }
+  } else if (countedTxns > 0) {
+    // No bank/user anchor: derive accumulated net movement from this account's own counted transactions.
+    source = 'txns';
+    estimated = true;
+    derivedFromTxns = true;
+    if (!inp.isCard) {
+      value = netTxns;
+    }
   }
-  const outstandingPaise = inp.isCard && value !== null && inp.totalLimitPaise != null ? inp.totalLimitPaise - value : null;
+
+  let outstandingPaise: number | null = null;
+  if (inp.isCard) {
+    if (value !== null && inp.totalLimitPaise != null) outstandingPaise = inp.totalLimitPaise - value;
+    else if (countedTxns > 0 && !anchor) outstandingPaise = -netTxns;
+    else if (anchor && inp.totalLimitPaise == null && countedTxns > 0) {
+      // Stated available limit exists, but total limit is unknown -> compute net outstanding from counted card txns.
+      outstandingPaise = -netTxns;
+    }
+  }
   const excessCreditPaise = outstandingPaise != null && outstandingPaise < 0 ? -outstandingPaise : 0;
   return {
     balancePaise: value,
     source,
-    anchorAt: anchor?.at ?? null,
+    anchorAt: anchor?.at ?? (derivedFromTxns ? latestTxnAt : null),
     estimated,
     stale,
     availableLimitPaise: inp.isCard ? value : null,
     outstandingPaise,
     excessCreditPaise,
     spentThisMonthPaise: spent,
+    derivedFromTxns,
   };
 }
 
-// ---------- Portfolio summary (Assets, Liabilities, Net Value) ----------
+// ---------- Portfolio summary & section totals (Assets, Liabilities, Net Value) ----------
 
 export interface PortfolioAccountInput {
   kind: 'bank' | 'credit_card' | 'wallet' | 'loan';
@@ -408,6 +444,8 @@ export interface PortfolioAccountInput {
   balancePaise: number | null;
   outstandingPaise?: number | null;
   excessCreditPaise?: number;
+  estimated?: boolean;
+  derivedFromTxns?: boolean;
 }
 
 export interface PortfolioSummary {
@@ -417,15 +455,69 @@ export interface PortfolioSummary {
   totalLiabilitiesPaise: number;
   /** totalAssetsPaise - totalLiabilitiesPaise. */
   netWorthPaise: number;
+  /** Accounts with neither a balance anchor nor any counted transactions. */
   accountsWithoutBalance: number;
+  /** Accounts whose value is derived from transactions only (no bank/user anchor). */
+  estimatedAccountCount: number;
+}
+
+export interface SectionTotals {
+  bankPaise: number | null;
+  /** Positive = owed (liability, show red −); negative = net excess credit (show green +). */
+  cardNetOwedPaise: number | null;
+  loanOwedPaise: number | null;
+  walletPaise: number | null;
+}
+
+export function computeSectionTotals(items: PortfolioAccountInput[]): SectionTotals {
+  let bank = 0;
+  let hasBank = false;
+  let cardNet = 0;
+  let hasCard = false;
+  let loan = 0;
+  let hasLoan = false;
+  let wallet = 0;
+  let hasWallet = false;
+  for (const a of items) {
+    if (a.linkedTo) continue;
+    if (a.kind === 'bank') {
+      if (a.balancePaise != null) {
+        bank += a.balancePaise;
+        hasBank = true;
+      }
+    } else if (a.kind === 'wallet') {
+      if (a.balancePaise != null) {
+        wallet += a.balancePaise;
+        hasWallet = true;
+      }
+    } else if (a.kind === 'loan') {
+      if (a.balancePaise != null) {
+        loan += Math.abs(a.balancePaise);
+        hasLoan = true;
+      }
+    } else if (a.kind === 'credit_card') {
+      if (a.outstandingPaise != null) {
+        cardNet += a.outstandingPaise;
+        hasCard = true;
+      }
+    }
+  }
+  return {
+    bankPaise: hasBank ? bank : null,
+    cardNetOwedPaise: hasCard ? cardNet : null,
+    loanOwedPaise: hasLoan ? loan : null,
+    walletPaise: hasWallet ? wallet : null,
+  };
 }
 
 export function computePortfolioSummary(items: PortfolioAccountInput[]): PortfolioSummary {
   let assets = 0;
   let liabilities = 0;
   let missing = 0;
+  let estimated = 0;
   for (const a of items) {
     if (a.linkedTo) continue;
+    if (a.derivedFromTxns) estimated += 1;
     if (a.kind === 'credit_card') {
       if (a.outstandingPaise == null) {
         missing += 1;
@@ -452,6 +544,7 @@ export function computePortfolioSummary(items: PortfolioAccountInput[]): Portfol
     totalLiabilitiesPaise: liabilities,
     netWorthPaise: assets - liabilities,
     accountsWithoutBalance: missing,
+    estimatedAccountCount: estimated,
   };
 }
 

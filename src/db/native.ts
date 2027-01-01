@@ -64,6 +64,12 @@ export const native = {
     if (!smsAvailable()) throw new AndroidOnlyError('Sending SMS');
     await Sms.sendSms(address, body, subId);
   },
+  /** Safely retries a failed outgoing SMS row (reuses the same system row). */
+  async retrySms(messageId: string): Promise<boolean> {
+    if (!smsAvailable()) throw new AndroidOnlyError('Retrying SMS');
+    if (typeof Sms.retrySms !== 'function') throw new Error('Retry is not available in this build');
+    return Sms.retrySms(messageId);
+  },
   /** Throws when unavailable. Returns the number deleted from the system store. */
   async deleteMessages(ids: string[]): Promise<number> {
     if (!smsAvailable()) throw new AndroidOnlyError('Deleting SMS');

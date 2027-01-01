@@ -93,14 +93,38 @@ describe('computeBalance', () => {
     expect(fresh).toMatchObject({ balancePaise: 89_950_00, estimated: true, stale: false });
   });
 
-  it('no anchor: no number, but spent this month', () => {
-    const r = computeBalance(input({
+  it('no anchor with transactions: derives net movement as estimated; no anchor and no transactions: null', () => {
+    const withTxns = computeBalance(input({
       txns: [
         tx({ direction: 'debit', amountPaise: 120_00, occurredAt: T }),
         tx({ direction: 'debit', amountPaise: 80_00, occurredAt: month.start - DAY }),
       ],
     }));
-    expect(r).toEqual({ balancePaise: null, source: null, anchorAt: null, estimated: false, stale: false, availableLimitPaise: null, outstandingPaise: null, excessCreditPaise: 0, spentThisMonthPaise: 120_00 });
+    expect(withTxns).toEqual({
+      balancePaise: -200_00,
+      source: 'txns',
+      anchorAt: T,
+      estimated: true,
+      stale: false,
+      availableLimitPaise: null,
+      outstandingPaise: null,
+      excessCreditPaise: 0,
+      spentThisMonthPaise: 120_00,
+      derivedFromTxns: true,
+    });
+    const empty = computeBalance(input({ txns: [] }));
+    expect(empty).toEqual({
+      balancePaise: null,
+      source: null,
+      anchorAt: null,
+      estimated: false,
+      stale: false,
+      availableLimitPaise: null,
+      outstandingPaise: null,
+      excessCreditPaise: 0,
+      spentThisMonthPaise: 0,
+      derivedFromTxns: false,
+    });
   });
 
   it('credit card: available limit minus spends plus payments since the stated limit; outstanding from the total', () => {
@@ -152,6 +176,7 @@ describe('computePortfolioSummary', () => {
       totalLiabilitiesPaise: 25_000_00,
       netWorthPaise: 27_500_00,
       accountsWithoutBalance: 1,
+      estimatedAccountCount: 0,
     });
   });
 });

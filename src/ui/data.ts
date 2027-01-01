@@ -40,7 +40,7 @@ export interface TabInfo {
 export interface AccountBalance {
   accountKey: string;
   balancePaise: number | null;
-  source: 'bank' | 'user' | null;
+  source: 'bank' | 'user' | 'txns' | null;
   anchorAt: number | null;
   estimated: boolean;
   stale?: boolean;
@@ -48,6 +48,7 @@ export interface AccountBalance {
   outstandingPaise?: number | null;
   excessCreditPaise?: number;
   spentThisMonthPaise: number;
+  derivedFromTxns?: boolean;
   statementDuePaise?: number | null;
   statementDueAt?: number | null;
 }
