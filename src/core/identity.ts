@@ -12,7 +12,7 @@
  */
 import type { AccountHint, AccountHintKind } from './types';
 
-export type KeyKind = 'bank' | 'credit_card' | 'debit_card' | 'wallet';
+export type KeyKind = 'bank' | 'credit_card' | 'debit_card' | 'wallet' | 'loan';
 /** How an account was attached. A learned mapping is the owner's own choice, so it counts as 'exact'. */
 export type AccountMatch = 'exact' | 'suffix' | 'only-candidate';
 
@@ -22,7 +22,7 @@ export interface KeyParts {
   last: string;
 }
 
-const KINDS: ReadonlySet<string> = new Set(['bank', 'credit_card', 'debit_card', 'wallet']);
+const KINDS: ReadonlySet<string> = new Set(['bank', 'credit_card', 'debit_card', 'wallet', 'loan']);
 
 /** "hdfc:debit_card:5678" -> parts; null for cash, manual or malformed keys. */
 export function parseKey(key: string): KeyParts | null {

@@ -6,7 +6,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { AccessibilityInfo, useColorScheme, type TextStyle } from 'react-native';
 
 import { setSetting } from '../db/repo';
-import { buildColors, DEFAULT_THEME, getTheme, mix, type Colors, type ThemeDef } from './themes';
+import { buildColors, DEFAULT_THEME, getTheme, mix, onColor, readable, type Colors, type ThemeDef } from './themes';
 
 export type { Colors } from './themes';
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -182,8 +182,9 @@ const AVATAR_HUES = ['#1F5FA8', '#B3261E', '#1B7F3E', '#A05A00', '#6A4FA0', '#0E
 /** Avatar colours: a known brand gets its colour filled; others a soft tint that suits the mode. */
 export function avatarColors(seed: string, opts: { name?: string; colors?: Colors; dark?: boolean } = {}): { bg: string; fg: string } {
   const brand = opts.name ? brandColor(opts.name) : null;
-  if (brand) return { bg: brand, fg: '#FFFFFF' };
+  if (brand) return { bg: brand, fg: onColor(brand) };
   const hue = AVATAR_HUES[hash(seed) % AVATAR_HUES.length];
   const surface = opts.colors?.surface ?? '#FFFFFF';
-  return opts.dark ? { bg: mix(hue, surface, 0.7), fg: mix(hue, '#FFFFFF', 0.55) } : { bg: mix(hue, surface, 0.86), fg: hue };
+  const bg = mix(hue, surface, opts.dark ? 0.7 : 0.86);
+  return { bg, fg: readable(opts.dark ? mix(hue, '#FFFFFF', 0.55) : hue, bg) };
 }

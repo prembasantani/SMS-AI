@@ -46,6 +46,7 @@ export interface AccountBalance {
   stale?: boolean;
   availableLimitPaise?: number | null;
   outstandingPaise?: number | null;
+  excessCreditPaise?: number;
   spentThisMonthPaise: number;
   statementDuePaise?: number | null;
   statementDueAt?: number | null;
@@ -176,6 +177,27 @@ export async function listThreadsForTab(tab: InboxTab, opts?: { unreadOnly?: boo
   if (f) return f(tab, opts);
   const rows = await fallbackThreads(tab);
   return opts?.unreadOnly ? rows.filter((t) => t.unread > 0) : rows;
+}
+
+export async function listAllThreadsByTab(): Promise<{ byTab: Record<string, ThreadRowV2[]>; groups: MessageGroup[]; tabs: TabInfo[]; spamUnread: number }> {
+  const f = fn<() => Promise<{ byTab: Record<string, ThreadRowV2[]>; groups: MessageGroup[]; tabs: TabInfo[]; spamUnread: number }>>('listAllThreadsByTab');
+  if (f) return f();
+  const [groups, personal, transactions, updates, promotions, spam] = await Promise.all([
+    localGroups(),
+    fallbackThreads('personal'),
+    fallbackThreads('transactions'),
+    fallbackThreads('updates'),
+    fallbackThreads('promotions'),
+    fallbackThreads('spam'),
+  ]);
+  const byTab: Record<string, ThreadRowV2[]> = { personal, transactions, updates, promotions, spam };
+  const tabs: TabInfo[] = BUILTIN_TABS.map((b) => ({ ...b, unread: (byTab[b.tab] ?? []).filter((t) => t.unread > 0).length }));
+  for (const g of groups) {
+    const rows = await fallbackThreads(`group:${g.id}`);
+    byTab[`group:${g.id}`] = rows;
+    tabs.push({ tab: `group:${g.id}`, label: g.name, unread: rows.filter((t) => t.unread > 0).length });
+  }
+  return { byTab, groups, tabs, spamUnread: spam.filter((t) => t.unread > 0).length };
 }
 
 export async function listTabs(): Promise<TabInfo[]> {

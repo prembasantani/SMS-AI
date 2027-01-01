@@ -323,13 +323,16 @@ export interface BalanceResult {
   anchorAt: number | null;
   estimated: boolean;
   /**
-   * The estimate could not be trusted: the anchor is older than STALE_ANCHOR_MS with alerts after it, or a
-   * bank/wallet estimate went below zero (alerts are missing, typically salary or cash deposits). The value
-   * is then the anchor itself, not a guess, and the UI asks the user to update it.
+   * The anchor is older than STALE_ANCHOR_MS with alerts after it. The value is then the anchor itself,
+   * not a guess, and the UI asks the user to update it.
+   * Negative bank/wallet estimates are intentionally kept (not flagged stale) so the user can audit alerts.
    */
   stale: boolean;
   availableLimitPaise: number | null;
+  /** credit cards: totalLimit - availableLimit. > 0 means owed (liability); < 0 means overpaid/excess credit */
   outstandingPaise: number | null;
+  /** credit cards: positive excess credit when availableLimit > totalLimit (0 otherwise) */
+  excessCreditPaise: number;
   spentThisMonthPaise: number;
 }
 
@@ -340,6 +343,7 @@ export const STALE_ANCHOR_MS = 45 * 24 * 60 * 60 * 1000;
  * One balance per account. Anchor = the latest value the bank stated, or the user's entry if that is newer. Then
  * anchor + credits after it − debits after it, skipping duplicates and excluded alerts; transfers count
  * because money moved. `estimated` when anything was added after the anchor. Integer paise throughout.
+ * Negative bank/wallet estimates are preserved so missing alerts are surfaced to the user in red.
  */
 export function computeBalance(inp: BalanceInput): BalanceResult {
   const want: StatedValue['kind'] = inp.isCard ? 'limit' : 'balance';
@@ -374,12 +378,14 @@ export function computeBalance(inp: BalanceInput): BalanceResult {
       estimated = true;
       if (t.occurredAt > latest) latest = t.occurredAt;
     }
-    if (estimated && (latest - anchor.at > STALE_ANCHOR_MS || (!inp.isCard && value < 0))) {
+    if (estimated && latest - anchor.at > STALE_ANCHOR_MS) {
       value = anchor.paise;
       estimated = false;
       stale = true;
     }
   }
+  const outstandingPaise = inp.isCard && value !== null && inp.totalLimitPaise != null ? inp.totalLimitPaise - value : null;
+  const excessCreditPaise = outstandingPaise != null && outstandingPaise < 0 ? -outstandingPaise : 0;
   return {
     balancePaise: value,
     source,
@@ -387,7 +393,167 @@ export function computeBalance(inp: BalanceInput): BalanceResult {
     estimated,
     stale,
     availableLimitPaise: inp.isCard ? value : null,
-    outstandingPaise: inp.isCard && value !== null && inp.totalLimitPaise != null ? inp.totalLimitPaise - value : null,
+    outstandingPaise,
+    excessCreditPaise,
     spentThisMonthPaise: spent,
   };
+}
+
+// ---------- Portfolio summary (Assets, Liabilities, Net Value) ----------
+
+export interface PortfolioAccountInput {
+  kind: 'bank' | 'credit_card' | 'wallet' | 'loan';
+  /** linked debit cards roll up into their bank account and are skipped here */
+  linkedTo?: string | null;
+  balancePaise: number | null;
+  outstandingPaise?: number | null;
+  excessCreditPaise?: number;
+}
+
+export interface PortfolioSummary {
+  /** Sum of bank/savings + loose debit cards + wallets (including negative estimates) + credit card excess credit. */
+  totalAssetsPaise: number;
+  /** Sum of credit card owed amounts (outstanding > 0) + loan balances owed. Always >= 0. */
+  totalLiabilitiesPaise: number;
+  /** totalAssetsPaise - totalLiabilitiesPaise. */
+  netWorthPaise: number;
+  accountsWithoutBalance: number;
+}
+
+export function computePortfolioSummary(items: PortfolioAccountInput[]): PortfolioSummary {
+  let assets = 0;
+  let liabilities = 0;
+  let missing = 0;
+  for (const a of items) {
+    if (a.linkedTo) continue;
+    if (a.kind === 'credit_card') {
+      if (a.outstandingPaise == null) {
+        missing += 1;
+        continue;
+      }
+      if (a.outstandingPaise > 0) liabilities += a.outstandingPaise;
+      else if (a.outstandingPaise < 0) assets += a.excessCreditPaise ?? -a.outstandingPaise;
+    } else if (a.kind === 'loan') {
+      if (a.balancePaise == null) {
+        missing += 1;
+        continue;
+      }
+      liabilities += Math.abs(a.balancePaise);
+    } else {
+      if (a.balancePaise == null) {
+        missing += 1;
+        continue;
+      }
+      assets += a.balancePaise;
+    }
+  }
+  return {
+    totalAssetsPaise: assets,
+    totalLiabilitiesPaise: liabilities,
+    netWorthPaise: assets - liabilities,
+    accountsWithoutBalance: missing,
+  };
+}
+
+// ---------- Time-series spend analytics ----------
+
+export type Granularity = 'day' | 'week' | 'month';
+
+export interface SpendBucket {
+  key: string;
+  label: string;
+  shortLabel: string;
+  start: number;
+  end: number;
+  totalPaise: number;
+  count: number;
+  byCategory: CategoryTotal[];
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function analyticsWindow(granularity: Granularity, now: number, count?: number): { start: number; end: number; buckets: Array<{ key: string; label: string; shortLabel: string; start: number; end: number }> } {
+  const n = count ?? (granularity === 'day' ? 14 : granularity === 'week' ? 8 : 6);
+  const d = new Date(now);
+  const buckets: Array<{ key: string; label: string; shortLabel: string; start: number; end: number }> = [];
+
+  if (granularity === 'day') {
+    const todayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    for (let i = n - 1; i >= 0; i--) {
+      const s = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() - i);
+      const e = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 1);
+      const mon = MONTH_SHORT[s.getMonth()];
+      buckets.push({
+        key: `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`,
+        label: `${s.getDate()} ${mon}`,
+        shortLabel: `${s.getDate()}`,
+        start: s.getTime(),
+        end: e.getTime(),
+      });
+    }
+  } else if (granularity === 'week') {
+    const dow = (d.getDay() + 6) % 7; // Monday = 0
+    const thisMon = new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow);
+    for (let i = n - 1; i >= 0; i--) {
+      const s = new Date(thisMon.getFullYear(), thisMon.getMonth(), thisMon.getDate() - i * 7);
+      const e = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 7);
+      const endInc = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 6);
+      const sMon = MONTH_SHORT[s.getMonth()];
+      const eMon = MONTH_SHORT[endInc.getMonth()];
+      buckets.push({
+        key: `w-${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}-${String(s.getDate()).padStart(2, '0')}`,
+        label: sMon === eMon ? `${s.getDate()}–${endInc.getDate()} ${sMon}` : `${s.getDate()} ${sMon}–${endInc.getDate()} ${eMon}`,
+        shortLabel: `${s.getDate()}/${s.getMonth() + 1}`,
+        start: s.getTime(),
+        end: e.getTime(),
+      });
+    }
+  } else {
+    for (let i = n - 1; i >= 0; i--) {
+      const s = new Date(d.getFullYear(), d.getMonth() - i, 1);
+      const e = new Date(s.getFullYear(), s.getMonth() + 1, 1);
+      const mon = MONTH_SHORT[s.getMonth()];
+      buckets.push({
+        key: `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, '0')}`,
+        label: `${mon} ${s.getFullYear()}`,
+        shortLabel: mon,
+        start: s.getTime(),
+        end: e.getTime(),
+      });
+    }
+  }
+  return {
+    start: buckets[0].start,
+    end: buckets[buckets.length - 1].end,
+    buckets,
+  };
+}
+
+/** Aggregates spend across all accounts (bank, debit, credit card, cash) into Day, Week or Month buckets. */
+export function aggregateSpendSeries(txns: LedgerTxn[], granularity: Granularity, now: number, count?: number): SpendBucket[] {
+  const { buckets } = analyticsWindow(granularity, now, count);
+  const out: SpendBucket[] = buckets.map((b) => ({ ...b, totalPaise: 0, count: 0, byCategory: [] }));
+  const maps = buckets.map(() => new Map<string, CategoryTotal>());
+
+  for (const t of txns) {
+    if (!isSpend(t)) continue;
+    for (let i = 0; i < out.length; i++) {
+      const b = out[i];
+      if (t.occurredAt >= b.start && t.occurredAt < b.end) {
+        b.totalPaise += t.amountPaise;
+        b.count += 1;
+        const m = maps[i];
+        const cur = m.get(t.categoryId) ?? { categoryId: t.categoryId, paise: 0, count: 0 };
+        cur.paise += t.amountPaise;
+        cur.count += 1;
+        m.set(t.categoryId, cur);
+        break;
+      }
+    }
+  }
+
+  for (let i = 0; i < out.length; i++) {
+    out[i].byCategory = [...maps[i].values()].sort((a, b) => b.paise - a.paise || a.categoryId.localeCompare(b.categoryId));
+  }
+  return out;
 }

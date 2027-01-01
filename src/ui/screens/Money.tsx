@@ -4,11 +4,11 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { isDebitCardKey } from '../../core/accounts';
 import { useLive } from '../../db/events';
-import { CASH_ACCOUNT_KEY, monthRange, spendByAccount, summarize } from '../../db/ledger';
+import { CASH_ACCOUNT_KEY, computePortfolioSummary, monthRange, spendByAccount } from '../../db/ledger';
 import { latestTxnAt, ledgerBetween, listAccounts } from '../../db/repo';
 import { AccountCard } from '../AccountCard';
 import { BalanceSheet, LinkSheet } from '../AccountSheets';
-import { categoryOf, CategoryIcon, Empty, IconButton, Ionicons, ProgressBar, SectionTitle, TopBar, useCardStyle } from '../components';
+import { CategoryIcon, Empty, IconButton, Ionicons, SectionTitle, TopBar, useCardStyle } from '../components';
 import { accountBalances, unassignedCount, type AccountRowV2 } from '../data';
 import { formatPaise, monthLabel } from '../format';
 import { EnterView, PressableScale } from '../motion';
@@ -79,7 +79,6 @@ export function MoneyScreen() {
     });
   }, [ledger, offset]);
 
-  const summary = useMemo(() => summarize(ledger ?? []), [ledger]);
   const perAccount = useMemo(() => spendByAccount(ledger ?? [], range), [ledger, range.start]); // eslint-disable-line react-hooks/exhaustive-deps
   const cashSpent = perAccount.get(CASH_ACCOUNT_KEY) ?? 0;
 
@@ -91,41 +90,82 @@ export function MoneyScreen() {
   const nested = new Map<string, AccountRowV2[]>();
   for (const c of debitCards) if (c.linkedTo && bankKeys.has(c.linkedTo)) nested.set(c.linkedTo, [...(nested.get(c.linkedTo) ?? []), c]);
   const loose = debitCards.filter((c) => !(c.linkedTo && bankKeys.has(c.linkedTo)));
+  const loans = all.filter((a) => a.kind === 'loan');
+  const cards = all.filter((a) => a.kind === 'credit_card');
+  const wallets = all.filter((a) => a.kind === 'wallet');
+
+  const portfolio = useMemo(
+    () =>
+      computePortfolioSummary(
+        all.map((a) => {
+          const b = balances?.get(a.key);
+          return {
+            kind: a.kind,
+            linkedTo: a.linkedTo && bankKeys.has(a.linkedTo) ? a.linkedTo : null,
+            balancePaise: b?.balancePaise ?? null,
+            outstandingPaise: b?.outstandingPaise ?? null,
+            excessCreditPaise: b?.excessCreditPaise ?? 0,
+          };
+        }),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [all, balances],
+  );
 
   const groups: { title: string; items: AccountRowV2[] }[] = [
-    { title: 'Bank accounts', items: [...banks, ...loose] },
-    { title: 'Credit cards', items: all.filter((a) => a.kind === 'credit_card') },
-    { title: 'Wallets', items: all.filter((a) => a.kind === 'wallet') },
+    { title: 'Savings & Debit Accounts', items: [...banks, ...loose] },
+    { title: 'Credit Cards', items: cards },
+    { title: 'Loan Accounts', items: loans },
+    { title: 'Wallets', items: wallets },
   ];
 
-  const spent = summary.spentPaise;
-  const income = summary.incomePaise;
-  const ratio = spent + income > 0 ? spent / (spent + income) : 0;
+  const netNeg = portfolio.netWorthPaise < 0;
   let enterIndex = 0;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-money">
       <TopBar title="Money" right={<IconButton icon="add-circle-outline" label="Add cash entry" onPress={() => nav.navigate('Cash')} testID="add-cash" />} />
       <SyncBanner />
-      <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
-        <MonthSwitcher offset={offset} setOffset={setOffset} testID="money-month" />
-        <EnterView style={[styles.hero, { backgroundColor: colors.accent, borderRadius: radii.card + 4 }]} testID="money-summary">
-          <Text style={[styles.heroLabel, { color: colors.onAccent }]}>Spent in {monthLabel(range.start).split(' ')[0]}</Text>
-          <Text style={[fonts.display, styles.heroBig, { color: colors.onAccent }]} testID="money-spent">
-            {formatPaise(spent, { decimals: false })}
-          </Text>
-          <View style={[styles.split, { backgroundColor: `${colors.onAccent}33` }]}>
-            <View style={{ width: `${Math.round(ratio * 100)}%`, backgroundColor: colors.onAccent, borderRadius: 3 }} />
+      <ScrollView contentContainerStyle={{ paddingTop: 10, paddingBottom: 36 }}>
+        <EnterView style={[styles.hero, cardStyle, { borderRadius: radii.card + 4, borderTopWidth: 4, borderTopColor: colors.accent }]} testID="money-summary">
+          <View style={styles.heroRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.heroLabel, { color: colors.textMuted }]}>Total Assets</Text>
+              <Text
+                style={[fonts.display, styles.heroBig, { color: portfolio.totalAssetsPaise < 0 ? colors.danger : colors.text }]}
+                testID="money-assets"
+              >
+                {formatPaise(portfolio.totalAssetsPaise, { decimals: false })}
+              </Text>
+            </View>
+            <View style={{ alignItems: 'flex-end', marginLeft: 12 }}>
+              <Text style={[styles.heroLabel, { color: colors.textMuted }]}>Total Liabilities</Text>
+              <Text
+                style={[
+                  fonts.display,
+                  styles.heroMid,
+                  { color: portfolio.totalLiabilitiesPaise > 0 ? colors.danger : colors.textMuted },
+                ]}
+                testID="money-liabilities"
+              >
+                {portfolio.totalLiabilitiesPaise > 0 ? '−' : ''}
+                {formatPaise(portfolio.totalLiabilitiesPaise, { decimals: false })}
+              </Text>
+            </View>
           </View>
-          <View style={{ flexDirection: 'row', marginTop: 10 }}>
-            <Text style={{ color: colors.onAccent, opacity: 0.85, flex: 1, fontSize: 13 }}>Received</Text>
-            <Text style={[fonts.heading, { color: colors.onAccent, fontSize: 15, letterSpacing: 0 }]} testID="money-income">
-              {formatPaise(income, { decimals: false })}
+          <View style={[styles.netRow, { borderTopColor: colors.border }]}>
+            <Text style={{ color: colors.textMuted, fontSize: 13, fontWeight: '600', flex: 1 }}>Net value</Text>
+            <Text
+              style={[fonts.heading, { color: netNeg ? colors.danger : colors.success, fontSize: 16, letterSpacing: 0 }]}
+              testID="money-net"
+            >
+              {portfolio.netWorthPaise > 0 ? '+' : ''}
+              {formatPaise(portfolio.netWorthPaise, { decimals: false })}
             </Text>
           </View>
-          {summary.cashWithdrawnPaise > 0 ? (
-            <Text style={{ color: colors.onAccent, opacity: 0.8, fontSize: 12, marginTop: 6 }}>
-              Cash withdrawn {formatPaise(summary.cashWithdrawnPaise, { decimals: false })}, not counted as spend
+          {portfolio.accountsWithoutBalance > 0 ? (
+            <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>
+              {portfolio.accountsWithoutBalance} {portfolio.accountsWithoutBalance === 1 ? 'account has' : 'accounts have'} no balance set yet
             </Text>
           ) : null}
         </EnterView>
@@ -172,38 +212,22 @@ export function MoneyScreen() {
 
         {unassigned ? <UnassignedRow count={unassigned} onPress={() => nav.navigate('NeedsReview')} /> : null}
 
-        <SectionTitle>Spending by category</SectionTitle>
-        {summary.byCategory.length === 0 ? (
-          <Text style={{ color: colors.textMuted, marginHorizontal: 16 }}>No spending in {monthLabel(range.start)}.</Text>
-        ) : (
-          <View style={[styles.cats, cardStyle]}>
-            {summary.byCategory.map((c) => {
-              const cat = categoryOf(c.categoryId);
-              const share = spent > 0 ? c.paise / spent : 0;
-              return (
-                <PressableScale
-                  key={c.categoryId}
-                  onPress={() => nav.navigate('Category', { categoryId: c.categoryId, monthStart: range.start })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${cat.name}: ${formatPaise(c.paise)}, ${Math.round(share * 100)} percent, ${c.count} transactions`}
-                  testID={`category-${c.categoryId}`}
-                  scaleTo={0.985}
-                  pressedStyle={{ backgroundColor: colors.surfaceAlt }}
-                  style={styles.catRow}
-                >
-                  <CategoryIcon id={c.categoryId} size={38} />
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <View style={{ flexDirection: 'row', marginBottom: 7 }}>
-                      <Text style={{ flex: 1, color: colors.text, fontWeight: '600' }}>{cat.name}</Text>
-                      <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(c.paise, { decimals: false })}</Text>
-                    </View>
-                    <ProgressBar ratio={share} color={cat.color} height={6} />
-                  </View>
-                </PressableScale>
-              );
-            })}
+        <PressableScale
+          onPress={() => nav.navigate('Analytics')}
+          accessibilityRole="button"
+          accessibilityLabel="Open Spend Analytics and Graphs"
+          testID="open-analytics"
+          style={[styles.analyticsLink, cardStyle, { borderColor: colors.primary }]}
+        >
+          <View style={[styles.analyticsIcon, { backgroundColor: colors.primarySoft }]}>
+            <Ionicons name="bar-chart-outline" size={22} color={colors.onPrimarySoft} />
           </View>
-        )}
+          <View style={{ flex: 1, marginLeft: 12 }}>
+            <Text style={[fonts.heading, { color: colors.text, fontSize: 15, letterSpacing: 0 }]}>Spend Analytics & Graphs</Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>Day, week and month breakdown across all accounts</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color={colors.primary} />
+        </PressableScale>
       </ScrollView>
       <BalanceSheet account={balanceFor} balance={balanceFor ? balances?.get(balanceFor.key) : undefined} onClose={() => setBalanceFor(null)} />
       <LinkSheet card={linkFor} banks={banks} onClose={() => setLinkFor(null)} />
@@ -213,12 +237,14 @@ export function MoneyScreen() {
 
 const styles = StyleSheet.create({
   month: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 4 },
-  hero: { marginHorizontal: 12, padding: 18 },
-  heroLabel: { fontSize: 13, opacity: 0.85, fontWeight: '600' },
-  heroBig: { fontSize: 36, marginTop: 2 },
-  split: { height: 6, borderRadius: 3, marginTop: 14, overflow: 'hidden', flexDirection: 'row' },
+  hero: { marginHorizontal: 12, padding: 18, overflow: 'hidden' },
+  heroRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  heroLabel: { fontSize: 12, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.6 },
+  heroBig: { fontSize: 30, marginTop: 4 },
+  heroMid: { fontSize: 22, marginTop: 6 },
+  netRow: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, marginTop: 14, paddingTop: 12 },
   quiet: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginTop: 12, paddingHorizontal: 14, minHeight: 52 },
   cash: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, paddingLeft: 14, paddingVertical: 10 },
-  cats: { marginHorizontal: 12, paddingVertical: 4, overflow: 'hidden' },
-  catRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, minHeight: 58 },
+  analyticsLink: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginTop: 18, paddingHorizontal: 14, paddingVertical: 14, borderWidth: 1 },
+  analyticsIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
 });

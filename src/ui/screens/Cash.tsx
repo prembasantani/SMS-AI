@@ -74,7 +74,7 @@ export function CashScreen({ route, navigation }: RootProps<'Cash'>) {
               testID={`cash-${d}`}
               style={[styles.segBtn, direction === d && { backgroundColor: d === 'debit' ? colors.danger : colors.success }]}
             >
-              <Text style={{ color: direction === d ? '#fff' : colors.text, fontWeight: '700' }}>{d === 'debit' ? 'Spent' : 'Received'}</Text>
+              <Text style={{ color: direction === d ? (d === 'debit' ? colors.onDanger : colors.onSuccess) : colors.text, fontWeight: '700' }}>{d === 'debit' ? 'Spent' : 'Received'}</Text>
             </Pressable>
           ))}
         </View>

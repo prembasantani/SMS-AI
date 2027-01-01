@@ -12,7 +12,7 @@ export type MessageType =
   | 'personal' | 'unknown' | 'otp' | 'transaction' | 'reminder'
   | 'delivery' | 'promotional' | 'spam' | 'service';
 
-export type AccountKind = 'bank' | 'credit_card' | 'wallet';
+export type AccountKind = 'bank' | 'credit_card' | 'wallet' | 'loan';
 
 export interface AccountRef {
   /** stable id: `${issuerId}:${kind}:${last}` e.g. "hdfc:bank:1234" */
@@ -54,7 +54,7 @@ export interface ParsedTxn {
   unresolvedReason?: string | null;
 }
 
-export type AccountHintKind = 'bank' | 'credit_card' | 'debit_card' | 'wallet' | 'card' | 'account';
+export type AccountHintKind = 'bank' | 'credit_card' | 'debit_card' | 'wallet' | 'loan' | 'card' | 'account';
 
 export interface AccountHint {
   issuerId: string;

@@ -39,18 +39,28 @@ export function contrast(a: string, b: string): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
-/** Text colour for a filled background: the one of `light` / `dark` with more contrast. */
+/** Text colour for a filled background: picks light/dark with higher contrast, falling back to pure black/white if needed. */
 export function onColor(bg: string, light = '#FFFFFF', dark = '#111814'): string {
-  return contrast(bg, light) >= contrast(bg, dark) ? light : dark;
+  const cl = contrast(bg, light);
+  const cd = contrast(bg, dark);
+  const best = cl >= cd ? light : dark;
+  if (Math.max(cl, cd) >= 4.5) return best;
+  return contrast(bg, '#FFFFFF') >= contrast(bg, '#000000') ? '#FFFFFF' : '#000000';
+}
+
+/** Alias for `onColor`: picks crisp light or dark foreground text for any background hex. */
+export function contrastText(bg: string, light = '#FFFFFF', dark = '#111814'): string {
+  return onColor(bg, light, dark);
 }
 
 /**
  * Makes `fg` readable on `bg` (WCAG AA for text, 4.5:1) by stepping it towards white or black.
+ * Picks whichever endpoint actually yields higher contrast against `bg`.
  * Used so any accent the user picks still works as link and label colour in light and dark mode.
  */
 export function readable(fg: string, bg: string, min = 4.5): string {
   if (contrast(fg, bg) >= min) return fg;
-  const target = luminance(bg) > 0.4 ? '#000000' : '#FFFFFF';
+  const target = contrast(bg, '#FFFFFF') >= contrast(bg, '#000000') ? '#FFFFFF' : '#000000';
   for (let t = 0.1; t <= 1; t += 0.1) {
     const c = mix(fg, target, t);
     if (contrast(c, bg) >= min) return c;

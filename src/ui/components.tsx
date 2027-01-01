@@ -24,6 +24,7 @@ import type { Category } from '../core/types';
 import { initials } from './format';
 import { NATIVE, PressableScale } from './motion';
 import { avatarColors, useTheme } from './theme';
+import { onColor, readable } from './themes';
 
 export type IconName = React.ComponentProps<typeof Ionicons>['name'];
 export { Ionicons };
@@ -80,7 +81,7 @@ export function IconButton(props: {
 
 export function Avatar({ name, seed, isPhone, size = 44, icon, color }: { name: string; seed: string; isPhone?: boolean; size?: number; icon?: IconName; color?: string }) {
   const { colors, dark, radii, fonts } = useTheme();
-  const c = color ? { bg: color, fg: '#FFFFFF' } : avatarColors(seed, { name, colors, dark });
+  const c = color ? { bg: color, fg: onColor(color) } : avatarColors(seed, { name, colors, dark });
   const showIcon = icon ?? (isPhone && /^[+\d\s()-]+$/.test(name) ? 'person' : undefined);
   const radius = radii.avatar === 'circle' ? size / 2 : size * 0.32;
   return (
@@ -102,7 +103,7 @@ export function Badge({ count, testID, tone = 'accent' }: { count: number; testI
   const { colors } = useTheme();
   if (count <= 0) return null;
   const bg = tone === 'danger' ? colors.danger : tone === 'muted' ? colors.surfaceAlt : colors.accent;
-  const fg = tone === 'danger' ? '#FFFFFF' : tone === 'muted' ? colors.textMuted : colors.onAccent;
+  const fg = tone === 'danger' ? colors.onDanger : tone === 'muted' ? colors.textMuted : colors.onAccent;
   return (
     <View style={[styles.badge, { backgroundColor: bg }]} testID={testID}>
       <Text style={[styles.badgeText, { color: fg }]}>{count > 999 ? '999+' : count}</Text>
@@ -118,16 +119,31 @@ export function Chip(props: {
   icon?: IconName;
   testID?: string;
   small?: boolean;
+  neutral?: boolean;
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
 }) {
   const { colors, radii } = useTheme();
   const tint = props.color ?? colors.primary;
-  const fg = props.selected ? '#FFFFFF' : tint;
+  const isNeutral = !!props.neutral;
+  const bg = isNeutral
+    ? props.selected ? colors.primarySoft : colors.surface
+    : props.small
+      ? `${tint}1F`
+      : props.selected ? tint : `${tint}12`;
+  const borderColor = isNeutral
+    ? props.selected ? colors.primary : colors.border
+    : props.selected ? tint : `${tint}55`;
+  const fg = isNeutral
+    ? props.selected ? colors.onPrimarySoft : colors.text
+    : props.selected ? onColor(tint) : readable(tint, colors.surface);
+  const iconColor = isNeutral
+    ? props.selected ? colors.onPrimarySoft : colors.textMuted
+    : fg;
   const content = (
     <>
-      {props.icon ? <Ionicons name={props.icon} size={props.small ? 12 : 16} color={fg} style={{ marginRight: 5 }} /> : null}
-      <Text style={{ color: fg, fontSize: props.small ? 11 : 13, fontWeight: '700' }} numberOfLines={1}>
+      {props.icon ? <Ionicons name={props.icon} size={props.small ? 12 : 16} color={iconColor} style={{ marginRight: 5 }} /> : null}
+      <Text style={{ color: fg, fontSize: props.small ? 11 : 13, fontWeight: props.selected ? '700' : isNeutral ? '600' : '700' }} numberOfLines={1}>
         {props.label}
       </Text>
     </>
@@ -136,8 +152,8 @@ export function Chip(props: {
     props.small ? styles.chipSmall : styles.chip,
     { borderRadius: props.small ? Math.min(radii.chip, 6) : radii.chip + 6 },
     props.small
-      ? { backgroundColor: `${tint}1F` }
-      : { borderColor: props.selected ? tint : `${tint}55`, backgroundColor: props.selected ? tint : `${tint}12` },
+      ? { backgroundColor: bg }
+      : { borderColor, backgroundColor: bg },
     props.style,
   ];
   if (!props.onPress) return <View style={style}>{content}</View>;
@@ -174,7 +190,7 @@ export function Button(props: {
   const v = props.variant ?? 'filled';
   const bg =
     v === 'filled' ? colors.accent : v === 'danger' ? colors.danger : v === 'success' ? colors.success : v === 'tonal' ? colors.primarySoft : 'transparent';
-  const fg = v === 'filled' ? colors.onAccent : v === 'danger' || v === 'success' ? '#FFFFFF' : colors.primary;
+  const fg = v === 'filled' ? colors.onAccent : v === 'danger' ? colors.onDanger : v === 'success' ? colors.onSuccess : colors.primary;
   const off = !!(props.disabled || props.busy);
   return (
     <PressableScale
@@ -331,6 +347,7 @@ export function Menu({ visible, onClose, items, testID }: { visible: boolean; on
             top: insets.top + 8,
             backgroundColor: colors.surface,
             borderColor: colors.border,
+            shadowColor: colors.shadow,
             borderRadius: Math.min(radii.card, 14),
             opacity: v,
             transform: [
@@ -560,7 +577,7 @@ export const styles = StyleSheet.create({
   grabber: { width: 40, height: 5, borderRadius: 3, alignSelf: 'center', marginBottom: 8 },
   sheetTitle: { fontSize: 19, paddingHorizontal: 20, paddingVertical: 8 },
   sheetRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
-  menu: { position: 'absolute', right: 8, minWidth: 220, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 6, elevation: 10, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
+  menu: { position: 'absolute', right: 8, minWidth: 220, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 6, elevation: 10, shadowOpacity: 0.18, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
   menuItem: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16 },
   empty: { alignItems: 'center', justifyContent: 'center', padding: 32, flex: 1 },
   emptyDisc: { width: 88, height: 88, borderRadius: 44, alignItems: 'center', justifyContent: 'center' },

@@ -1,6 +1,6 @@
 /** computeBalance(): the balance maths of docs/V2.md "Balance logic", integer paise. */
 import { describe, expect, it } from 'vitest';
-import { computeBalance, type BalanceInput, type BalanceTxn } from '../ledger';
+import { aggregateSpendSeries, computeBalance, computePortfolioSummary, type BalanceInput, type BalanceTxn, type LedgerTxn } from '../ledger';
 
 const DAY = 86_400_000;
 const T = Date.UTC(2027, 0, 10);
@@ -66,14 +66,14 @@ describe('computeBalance', () => {
     expect(bankNewer).toMatchObject({ source: 'bank', balancePaise: 4_900_00 });
   });
 
-  it('an estimate below zero means alerts are missing: keep the last stated balance and flag it stale', () => {
+  it('an estimate below zero is preserved (not hidden behind stale) so the user can inspect missing alerts', () => {
     const r = computeBalance(input({
       txns: [
         tx({ direction: 'debit', amountPaise: 100_00, occurredAt: T, balancePaise: 1_000_00 }),
         tx({ direction: 'debit', amountPaise: 5_000_00, occurredAt: T + DAY }), // salary credit never arrived as SMS
       ],
     }));
-    expect(r).toMatchObject({ balancePaise: 1_000_00, source: 'bank', anchorAt: T, estimated: false, stale: true });
+    expect(r).toMatchObject({ balancePaise: -4_000_00, source: 'bank', anchorAt: T, estimated: true, stale: false });
   });
 
   it('an anchor more than 45 days older than the latest alert is stale', () => {
@@ -100,7 +100,7 @@ describe('computeBalance', () => {
         tx({ direction: 'debit', amountPaise: 80_00, occurredAt: month.start - DAY }),
       ],
     }));
-    expect(r).toEqual({ balancePaise: null, source: null, anchorAt: null, estimated: false, stale: false, availableLimitPaise: null, outstandingPaise: null, spentThisMonthPaise: 120_00 });
+    expect(r).toEqual({ balancePaise: null, source: null, anchorAt: null, estimated: false, stale: false, availableLimitPaise: null, outstandingPaise: null, excessCreditPaise: 0, spentThisMonthPaise: 120_00 });
   });
 
   it('credit card: available limit minus spends plus payments since the stated limit; outstanding from the total', () => {
@@ -119,6 +119,84 @@ describe('computeBalance', () => {
 
   it('credit card without a total limit has no outstanding', () => {
     const r = computeBalance(input({ isCard: true, stated: [{ kind: 'limit', paise: 20_965_44, at: T }] }));
-    expect(r).toMatchObject({ availableLimitPaise: 20_965_44, outstandingPaise: null, estimated: false, source: 'bank' });
+    expect(r).toMatchObject({ availableLimitPaise: 20_965_44, outstandingPaise: null, excessCreditPaise: 0, estimated: false, source: 'bank' });
+  });
+
+  it('credit card excess/overpaid balance reports negative outstanding and positive excessCreditPaise', () => {
+    const r = computeBalance(input({
+      isCard: true,
+      totalLimitPaise: 1_00_000_00,
+      stated: [{ kind: 'limit', paise: 1_05_000_00, at: T }],
+    }));
+    expect(r).toMatchObject({ availableLimitPaise: 1_05_000_00, outstandingPaise: -5_000_00, excessCreditPaise: 5_000_00 });
+  });
+});
+
+describe('computePortfolioSummary', () => {
+  it('computes assets, liabilities, net worth including excess credit, loans, and negative bank estimates', () => {
+    const s = computePortfolioSummary([
+      { kind: 'bank', balancePaise: 50_000_00 },
+      { kind: 'bank', balancePaise: -2_000_00 }, // negative estimate surfaced honestly
+      { kind: 'bank', linkedTo: 'hdfc:bank:1234', balancePaise: null }, // linked debit card skipped
+      { kind: 'wallet', balancePaise: 1_500_00 },
+      { kind: 'credit_card', balancePaise: 60_000_00, outstandingPaise: 15_000_00, excessCreditPaise: 0 },
+      { kind: 'credit_card', balancePaise: 1_03_000_00, outstandingPaise: -3_000_00, excessCreditPaise: 3_000_00 },
+      { kind: 'loan', balancePaise: 10_000_00 },
+      { kind: 'wallet', balancePaise: null }, // missing anchor
+    ]);
+    // Assets: 50000 - 2000 + 1500 + 3000 = 52500
+    // Liabilities: 15000 + 10000 = 25000
+    // Net: 27500
+    expect(s).toEqual({
+      totalAssetsPaise: 52_500_00,
+      totalLiabilitiesPaise: 25_000_00,
+      netWorthPaise: 27_500_00,
+      accountsWithoutBalance: 1,
+    });
+  });
+});
+
+describe('aggregateSpendSeries', () => {
+  const now = new Date(2027, 0, 15, 12, 0, 0).getTime();
+  const mk = (p: Partial<LedgerTxn>): LedgerTxn => ({
+    id: `l${++n}`,
+    source: 'device',
+    direction: 'debit',
+    amountPaise: 100_00,
+    categoryId: 'food',
+    isTransfer: false,
+    excluded: false,
+    duplicateOf: null,
+    accountKey: 'hdfc:bank:1234',
+    occurredAt: now,
+    counterparty: 'Test',
+    ...p,
+  });
+
+  it('groups spend by day, week, and month while skipping transfers, duplicates, excluded, and ATM withdrawals', () => {
+    const txns: LedgerTxn[] = [
+      mk({ amountPaise: 200_00, categoryId: 'food', occurredAt: now }),
+      mk({ amountPaise: 300_00, categoryId: 'travel', occurredAt: new Date(2027, 0, 14, 9).getTime() }),
+      mk({ amountPaise: 500_00, categoryId: 'shopping', occurredAt: new Date(2027, 0, 15, 10).getTime(), source: 'manual', accountKey: 'cash' }),
+      mk({ amountPaise: 999_00, isTransfer: true, occurredAt: now }),
+      mk({ amountPaise: 999_00, excluded: true, occurredAt: now }),
+      mk({ amountPaise: 999_00, duplicateOf: 'x', occurredAt: now }),
+      mk({ amountPaise: 999_00, categoryId: 'cash_withdrawal', occurredAt: now }),
+      mk({ amountPaise: 999_00, direction: 'credit', occurredAt: now }),
+    ];
+
+    const days = aggregateSpendSeries(txns, 'day', now, 7);
+    expect(days).toHaveLength(7);
+    expect(days[6].totalPaise).toBe(700_00);
+    expect(days[5].totalPaise).toBe(300_00);
+    expect(days[6].byCategory.map((c) => c.categoryId)).toEqual(['shopping', 'food']);
+
+    const weeks = aggregateSpendSeries(txns, 'week', now, 4);
+    expect(weeks).toHaveLength(4);
+    expect(weeks[3].totalPaise).toBe(1_000_00);
+
+    const months = aggregateSpendSeries(txns, 'month', now, 6);
+    expect(months).toHaveLength(6);
+    expect(months[5].totalPaise).toBe(1_000_00);
   });
 });

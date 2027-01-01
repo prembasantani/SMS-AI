@@ -16,6 +16,7 @@ import { dayHeader, formatPaise, isSameDay, splitOtp, time12 } from '../format';
 import { PressableScale, useSpringValue } from '../motion';
 import type { RootProps } from '../navTypes';
 import { useTheme } from '../theme';
+import { alpha } from '../themes';
 import { TxnSheet } from '../TxnSheet';
 
 const PAGE = 100;
@@ -324,7 +325,7 @@ const Bubble = memo(function Bubble({
   const corners = mine
     ? { borderTopRightRadius: first ? r : small, borderBottomRightRadius: small, borderTopLeftRadius: r, borderBottomLeftRadius: r }
     : { borderTopLeftRadius: first ? r : small, borderBottomLeftRadius: small, borderTopRightRadius: r, borderBottomRightRadius: r };
-  const chipBg = mine ? 'rgba(255,255,255,0.18)' : colors.surfaceAlt;
+  const chipBg = mine ? alpha(colors.onBubbleOut, 0.16) : colors.surfaceAlt;
 
   return (
     <View style={[styles.bubbleRow, { justifyContent: mine ? 'flex-end' : 'flex-start', marginTop: first ? 12 : 4 }]}>

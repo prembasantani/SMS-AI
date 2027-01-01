@@ -14,15 +14,21 @@ export interface Colors {
   primary: string;
   onPrimary: string;
   primarySoft: string;
+  onPrimarySoft: string;
   /** the accent as picked, for fills (buttons, sent bubbles, indicator) */
   accent: string;
   onAccent: string;
   danger: string;
+  onDanger: string;
   dangerSoft: string;
   success: string;
+  onSuccess: string;
   successSoft: string;
   warning: string;
+  onWarning: string;
   warningSoft: string;
+  onSurface: string;
+  onSurfaceAlt: string;
   backdrop: string;
   bubbleIn: string;
   onBubbleIn: string;
@@ -33,6 +39,7 @@ export interface Colors {
   header: string;
   onHeader: string;
   tabBar: string;
+  onTabBar: string;
   shadow: string;
 }
 

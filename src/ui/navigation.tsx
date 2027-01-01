@@ -9,6 +9,7 @@ import { upcomingReminderCount } from '../db/repo';
 import { Ionicons, type IconName } from './components';
 import { useSpringValue } from './motion';
 import type { RootStackParamList, TabParamList } from './navTypes';
+import { AnalyticsScreen } from './screens/Analytics';
 import { BlockedScreen } from './screens/Blocked';
 import { BudgetsScreen } from './screens/Budgets';
 import { CashScreen } from './screens/Cash';
@@ -83,14 +84,14 @@ function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
             style={styles.tab}
           >
             <View style={styles.iconWrap}>
-              <Ionicons name={TAB_ICONS[name][focused ? 0 : 1]} size={23} color={focused ? colors.primary : colors.textMuted} />
+              <Ionicons name={TAB_ICONS[name][focused ? 0 : 1]} size={23} color={focused ? colors.onPrimarySoft : colors.textMuted} />
               {badge != null ? (
                 <View style={[styles.badge, { backgroundColor: colors.accent, borderColor: colors.tabBar }]}>
                   <Text style={{ color: colors.onAccent, fontSize: 10, fontWeight: '800' }}>{badge}</Text>
                 </View>
               ) : null}
             </View>
-            <Text style={[focused ? fonts.heading : null, styles.label, { color: focused ? colors.text : colors.textMuted, letterSpacing: 0 }]} numberOfLines={1}>
+            <Text style={[focused ? fonts.heading : null, styles.label, { color: focused ? colors.onTabBar : colors.textMuted, letterSpacing: 0 }]} numberOfLines={1}>
               {name}
             </Text>
           </Pressable>
@@ -144,6 +145,7 @@ export function RootNavigator() {
       <Stack.Screen name="Compose" component={ComposeScreen} options={{ title: 'New message', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />
       <Stack.Screen name="Search" component={SearchScreen} options={{ headerShown: false, animation: reduceMotion ? 'none' : 'fade' }} />
       <Stack.Screen name="Statement" component={StatementScreen} options={{ title: 'Statement' }} />
+      <Stack.Screen name="Analytics" component={AnalyticsScreen} options={{ title: 'Spend Analytics' }} />
       <Stack.Screen name="Category" component={CategoryScreen} options={{ title: '' }} />
       <Stack.Screen name="NeedsReview" component={NeedsReviewScreen} options={{ title: 'Unassigned' }} />
       <Stack.Screen name="Cash" component={CashScreen} options={{ title: 'Cash entry', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />

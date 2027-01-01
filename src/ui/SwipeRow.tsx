@@ -11,6 +11,7 @@ import { Ionicons, type IconName } from './components';
 import type { SwipeAction } from './data';
 import { NATIVE } from './motion';
 import { useTheme } from './theme';
+import { onColor } from './themes';
 
 export const SWIPE_META: Record<SwipeAction, { label: string; icon: IconName }> = {
   delete: { label: 'Delete', icon: 'trash-outline' },
@@ -96,7 +97,7 @@ export const SwipeRow = memo(function SwipeRow({
             ]}
           >
             <Animated.View style={{ transform: [{ scale: tx.interpolate({ inputRange: [0, THRESHOLD, THRESHOLD + 20], outputRange: [0.6, 1, 1.15], extrapolate: 'clamp' }) }] }}>
-              <Ionicons name={SWIPE_META[rightAct].icon} size={24} color="#FFFFFF" />
+              <Ionicons name={SWIPE_META[rightAct].icon} size={24} color={onColor(colorOf(rightAct))} />
             </Animated.View>
           </Animated.View>
         ) : null}
@@ -109,7 +110,7 @@ export const SwipeRow = memo(function SwipeRow({
             ]}
           >
             <Animated.View style={{ transform: [{ scale: tx.interpolate({ inputRange: [-THRESHOLD - 20, -THRESHOLD, 0], outputRange: [1.15, 1, 0.6], extrapolate: 'clamp' }) }] }}>
-              <Ionicons name={SWIPE_META[leftAct].icon} size={24} color="#FFFFFF" />
+              <Ionicons name={SWIPE_META[leftAct].icon} size={24} color={onColor(colorOf(leftAct))} />
             </Animated.View>
           </Animated.View>
         ) : null}

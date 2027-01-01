@@ -547,6 +547,81 @@ export async function statement(accountKey: string, limit: number): Promise<TxnR
   );
 }
 
+/** An account's transactions for a specific time window (month), newest first. Includes linked debit cards. */
+export async function statementBetween(accountKey: string, start: number, end: number, limit = 500): Promise<TxnRow[]> {
+  const acc = await getAccount(accountKey);
+  const keys = [accountKey, ...(acc?.linkedCards ?? [])];
+  return db().getAllAsync<TxnRow>(
+    `${TXN_SELECT} WHERE v.acct IN (${placeholders(keys.length)}) AND v.occurred_at >= ? AND v.occurred_at < ?
+       AND v.excluded = 0 AND v.duplicate_of IS NULL
+     ORDER BY v.occurred_at DESC LIMIT ?`,
+    ...keys,
+    start,
+    end,
+    limit,
+  );
+}
+
+/** Batch-save multiple edits from TxnSheet in one transaction and emit once. */
+export async function saveTxnEdits(
+  id: string,
+  changes: {
+    categoryId?: string;
+    always?: boolean;
+    accountKey?: string | null;
+    accountChanged?: boolean;
+    excluded?: boolean;
+  },
+): Promise<void> {
+  const t = await getTxn(id);
+  if (!t) return;
+  let touchedBudgets = false;
+  await write(async (d) => {
+    if (changes.categoryId !== undefined) {
+      touchedBudgets = true;
+      if (t.source === 'manual') await d.runAsync('UPDATE txns SET category_id = ? WHERE id = ?', changes.categoryId, id);
+      else await upsertEdit(d, id, 'category_id', changes.categoryId);
+      const norm = t.counterparty_norm ?? (t.counterparty ? normalizeCounterparty(t.counterparty) : null);
+      if (changes.always && norm) {
+        await d.runAsync(
+          'INSERT OR REPLACE INTO category_overrides (counterparty, category_id) VALUES (?, ?)',
+          norm,
+          changes.categoryId,
+        );
+        await d.runAsync(`UPDATE txns SET category_id = ? WHERE counterparty_norm = ? AND source <> 'manual'`, changes.categoryId, norm);
+      }
+    }
+    if (changes.accountChanged) {
+      const accountKey = changes.accountKey ?? null;
+      await upsertEdit(d, id, 'account_key', accountKey);
+      if (accountKey && t.acct == null && t.source !== 'manual' && t.hint_issuer && t.hint_kind) {
+        await d.runAsync(
+          `INSERT OR REPLACE INTO account_rules (id, source, issuer_id, kind, last, account_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `${t.source}|${t.hint_issuer}|${t.hint_kind}|${t.hint_last ?? ''}`,
+          t.source,
+          t.hint_issuer,
+          t.hint_kind,
+          t.hint_last ?? '',
+          accountKey,
+          Date.now(),
+        );
+        await resolveAccountsTx(d);
+      }
+    }
+    if (changes.excluded !== undefined) {
+      touchedBudgets = true;
+      await upsertEdit(d, id, 'excluded', changes.excluded ? 1 : 0);
+    }
+  });
+  if (touchedBudgets) {
+    emit('money', 'budgets', 'messages');
+    void checkBudgetAlerts();
+  } else {
+    emit('money', 'messages');
+  }
+}
+
 export async function categoryTxns(categoryId: string, start: number, end: number): Promise<TxnRow[]> {
   return db().getAllAsync<TxnRow>(
     `${TXN_SELECT} WHERE v.cat = ? AND v.occurred_at >= ? AND v.occurred_at < ? AND v.excluded = 0
@@ -1006,6 +1081,49 @@ export async function deleteGroup(id: string): Promise<void> {
   emit('settings', 'messages');
 }
 
+/**
+ * Loads all built-in tabs (personal, transactions, updates, promotions, spam) in a single SQL pass,
+ * plus any custom groups, so the inbox can switch tabs instantly from memory.
+ */
+export async function listAllThreadsByTab(): Promise<{ byTab: Record<string, ThreadRow[]>; groups: MessageGroup[]; tabs: Array<{ tab: InboxTab; label: string; unread: number }>; spamUnread: number }> {
+  const [rows, groups] = await Promise.all([
+    db().getAllAsync<ThreadRow>(`SELECT * FROM (${THREAD_SELECT}) x ORDER BY x.last_date DESC`),
+    listGroups(),
+  ]);
+  const byTab: Record<string, ThreadRow[]> = {
+    personal: [],
+    transactions: [],
+    updates: [],
+    promotions: [],
+    spam: [],
+  };
+  let spamUnread = 0;
+  for (const r of rows) {
+    if (byTab[r.tab]) byTab[r.tab].push(r);
+    else byTab[r.tab] = [r];
+    if (r.tab === 'spam' && r.unread > 0) spamUnread += 1;
+  }
+  const tabs: Array<{ tab: InboxTab; label: string; unread: number }> = BASE_TABS.map((t) => ({
+    ...t,
+    unread: (byTab[t.tab] ?? []).reduce((n, r) => n + (r.unread > 0 ? 1 : 0), 0),
+  }));
+  for (const g of groups) {
+    const w = groupWhere(g.rules);
+    if (!w) {
+      byTab[`group:${g.id}`] = [];
+      tabs.push({ tab: `group:${g.id}`, label: g.name, unread: 0 });
+      continue;
+    }
+    const gRows = await db().getAllAsync<ThreadRow>(
+      `SELECT * FROM (${THREAD_SELECT}) x WHERE x.blocked = 0 AND (${w.sql}) ORDER BY x.last_date DESC`,
+      ...w.args,
+    );
+    byTab[`group:${g.id}`] = gRows;
+    tabs.push({ tab: `group:${g.id}`, label: g.name, unread: gRows.reduce((n, r) => n + (r.unread > 0 ? 1 : 0), 0) });
+  }
+  return { byTab, groups, tabs, spamUnread };
+}
+
 /** Threads of a tab, newest first. Groups show matching threads from every tab except blocked ones. */
 export async function listThreadsForTab(tab: InboxTab, opts: { unreadOnly?: boolean } = {}): Promise<ThreadRow[]> {
   const unread = opts.unreadOnly ? 'AND x.unread > 0' : '';
@@ -1065,6 +1183,7 @@ export interface AccountBalance {
   stale: boolean;
   availableLimitPaise?: number | null;
   outstandingPaise?: number | null;
+  excessCreditPaise?: number;
   spentThisMonthPaise: number;
   /** extra (v2): account kind, the bank a linked debit card belongs to, latest card statement due */
   kind: AccountKind;
@@ -1151,6 +1270,7 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
     if (isCard) {
       out.availableLimitPaise = r.availableLimitPaise;
       out.outstandingPaise = r.outstandingPaise;
+      out.excessCreditPaise = r.excessCreditPaise;
       out.statementDuePaise = due?.paise ?? null;
       out.statementDueAt = due?.at ?? null;
     }

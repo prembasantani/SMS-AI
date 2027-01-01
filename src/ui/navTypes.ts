@@ -14,6 +14,7 @@ export type RootStackParamList = {
   Compose: { address?: string; body?: string } | undefined;
   Search: undefined;
   Statement: { accountKey: string };
+  Analytics: undefined;
   Category: { categoryId: string; monthStart: number };
   NeedsReview: undefined;
   Cash: { id?: string } | undefined;

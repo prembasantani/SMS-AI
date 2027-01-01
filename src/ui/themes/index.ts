@@ -16,4 +16,4 @@ registerTheme(ink);
 export { buildColors, DEFAULT_THEME, getTheme, listThemes, registerTheme } from './registry';
 export { FONT_FILES, FONTS } from './fonts';
 export * from './types';
-export { alpha, mix, onColor, readable } from './color';
+export { alpha, contrast, contrastText, mix, onColor, readable } from './color';

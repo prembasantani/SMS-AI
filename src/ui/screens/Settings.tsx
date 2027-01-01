@@ -30,7 +30,7 @@ import { PressableScale } from '../motion';
 import type { RootProps } from '../navTypes';
 import { SWIPE_META } from '../SwipeRow';
 import { useTheme, type ThemePref } from '../theme';
-import { buildColors, listThemes, type ThemeDef } from '../themes';
+import { buildColors, listThemes, onColor, type ThemeDef } from '../themes';
 import { RestrictedSteps, Steps } from './Gate';
 
 function Row(props: { icon: IconName; title: string; sub?: string; onPress?: () => void; right?: React.ReactNode; testID?: string; danger?: boolean }) {
@@ -226,7 +226,7 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
               scaleTo={0.85}
               style={[styles.swatchRing, { borderColor: sel ? colors.text : 'transparent' }]}
             >
-              <View style={[styles.swatch, { backgroundColor: a }]}>{sel ? <Ionicons name="checkmark" size={18} color="#fff" /> : null}</View>
+              <View style={[styles.swatch, { backgroundColor: a }]}>{sel ? <Ionicons name="checkmark" size={18} color={onColor(a)} /> : null}</View>
             </PressableScale>
           );
         })}

@@ -42,6 +42,9 @@ export function buildColors(def: ThemeDef, mode: Mode, accentIn?: string | null)
   const bubbleOut = dark ? mix(accent, base.bg, 0.38) : fill;
   const onBubbleOut = onColor(bubbleOut, '#FFFFFF', '#101512');
   const bubbleIn = base.bubbleIn ?? base.surface;
+  const primarySoft = mix(accent, base.surface, dark ? 0.78 : 0.88);
+  const header = base.header ?? base.surface;
+  const tabBar = base.tabBar ?? base.surface;
   const c: Colors = {
     bg: base.bg,
     surface: base.surface,
@@ -51,25 +54,40 @@ export function buildColors(def: ThemeDef, mode: Mode, accentIn?: string | null)
     border: base.border,
     primary,
     onPrimary: onColor(primary),
-    primarySoft: mix(accent, base.surface, dark ? 0.78 : 0.88),
+    primarySoft,
+    onPrimarySoft: readable(primary, primarySoft),
     accent: fill,
     onAccent: onColor(fill),
     danger,
+    onDanger: onColor(danger),
     dangerSoft: mix(danger, base.surface, dark ? 0.8 : 0.88),
     success,
+    onSuccess: onColor(success),
     successSoft: mix(success, base.surface, dark ? 0.8 : 0.88),
     warning,
+    onWarning: onColor(warning),
     warningSoft: mix(warning, base.surface, dark ? 0.8 : 0.86),
+    onSurface: readable(base.text, base.surface),
+    onSurfaceAlt: readable(base.text, base.surfaceAlt),
     backdrop: dark ? 'rgba(0,0,0,0.62)' : 'rgba(10,16,14,0.42)',
     bubbleIn,
-    onBubbleIn: base.text,
+    onBubbleIn: readable(base.text, bubbleIn),
     bubbleOut,
     onBubbleOut,
     onBubbleOutMuted: alpha(onBubbleOut, 0.72),
-    header: base.header ?? base.surface,
-    onHeader: base.text,
-    tabBar: base.tabBar ?? base.surface,
+    header,
+    onHeader: readable(base.text, header),
+    tabBar,
+    onTabBar: readable(base.text, tabBar),
     shadow: dark ? '#000000' : mix(base.text, '#000000', 0.5),
   };
-  return def.tweak ? def.tweak(c, mode, accent) : c;
+  const out = def.tweak ? def.tweak(c, mode, accent) : c;
+  // Guarantee readable foregrounds even if a theme's tweak() altered header, tabBar or bubbles.
+  return {
+    ...out,
+    onHeader: readable(out.onHeader, out.header),
+    onTabBar: readable(out.onTabBar, out.tabBar),
+    onBubbleIn: readable(out.onBubbleIn, out.bubbleIn),
+    onPrimarySoft: readable(out.onPrimarySoft, out.primarySoft),
+  };
 }

@@ -1,6 +1,6 @@
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
-import React, { memo, useCallback, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, FlatList, LayoutAnimation, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
@@ -8,7 +8,7 @@ import { deleteThread, hasDemoData, markAllRead, markThreadRead, setBlocked, typ
 import { removeDemoData } from '../../db/sync';
 import { Wordmark } from '../brand/Logo';
 import { Avatar, Badge, Empty, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow, TopBar, useCardStyle, type IconName } from '../components';
-import { archiveThread, BUILTIN_TABS, listGroups, listTabs, listThreadsForTab, spamUnreadCount, supports, swipePrefs, type InboxTab, type MessageGroup, type SwipeAction } from '../data';
+import { archiveThread, BUILTIN_TABS, listAllThreadsByTab, supports, swipePrefs, type InboxTab, type MessageGroup, type SwipeAction } from '../data';
 import { confirm, errorText, info, toast } from '../dialogs';
 import { listTime, splitOtp } from '../format';
 import { GroupSheet } from '../GroupSheet';
@@ -127,16 +127,23 @@ export function MessagesScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [action, setAction] = useState<ThreadRow | null>(null);
   const [groupEdit, setGroupEdit] = useState<{ group: MessageGroup | null } | null>(null);
-  // a new key per tab, so the new list plays its entrance
-  const gate = useEntranceGate(tab);
+  // Gate entrance animation once on mount so switching tabs is instantaneous.
+  const gate = useEntranceGate('inbox', 500, 10);
+  const listRef = useRef<FlatList<ThreadRow>>(null);
 
-  const { data: threads, loading } = useLive(() => listThreadsForTab(tab), [tab], ['messages', 'blocked', 'settings']);
-  const { data: tabs } = useLive(listTabs, [], ['messages', 'blocked', 'settings']);
-  const { data: groups } = useLive(listGroups, [], ['messages', 'settings']);
+  // Single-query snapshot cached in memory: tab switches read straight from O(1) lookup with zero SQL flash.
+  const { data: snapshot, loading } = useLive(listAllThreadsByTab, [], ['messages', 'blocked', 'settings']);
   const { data: demo } = useLive(hasDemoData, [], ['messages', 'settings', 'sync']);
   const { data: prefs } = useLive(swipePrefs, [], ['settings']);
-  const { data: spamUnread } = useLive(spamUnreadCount, [], ['messages', 'blocked']);
+  const threads = snapshot?.byTab[tab];
+  const tabs = snapshot?.tabs;
+  const groups = snapshot?.groups;
+  const spamUnread = snapshot?.spamUnread ?? 0;
   const swipe = useMemo<SwipeConfig>(() => prefs ?? { left: 'delete', right: 'read' }, [prefs]);
+
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [tab]);
 
   useFocusEffect(
     useCallback(() => {
@@ -269,18 +276,18 @@ export function MessagesScreen() {
         />
       ) : null}
       <FlatList
-        key={tab}
+        ref={listRef}
         data={threads ?? []}
         keyExtractor={(t) => t.key}
         renderItem={renderItem}
         getItemLayout={(_, index) => ({ length: itemH, offset: (card ? 10 : 0) + itemH * index, index })}
-        initialNumToRender={12}
-        maxToRenderPerBatch={16}
-        windowSize={9}
+        initialNumToRender={14}
+        maxToRenderPerBatch={18}
+        windowSize={7}
         removeClippedSubviews
         testID="thread-list"
         contentContainerStyle={{ paddingTop: card ? 10 : 0, paddingBottom: 110, flexGrow: 1 }}
-        ListEmptyComponent={loading ? undefined : <Empty icon={empty.icon} title={empty.title} body={empty.body} testID="thread-list-empty" />}
+        ListEmptyComponent={loading && !snapshot ? undefined : <Empty icon={empty.icon} title={empty.title} body={empty.body} testID="thread-list-empty" />}
       />
       <PressableScale
         onPress={() => nav.navigate('Compose')}

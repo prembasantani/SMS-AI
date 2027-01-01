@@ -12,6 +12,7 @@ import { EnterView, NATIVE, PressableScale, useEntranceGate } from '../motion';
 import { SyncBanner } from '../SyncBanner';
 import { SlidingTabs } from '../Tabs';
 import { useTheme } from '../theme';
+import { onColor } from '../themes';
 
 type Segment = 'upcoming' | 'past' | 'done';
 const SEGMENTS: { id: Segment; label: string }[] = [
@@ -120,13 +121,13 @@ const ReminderCard = memo(function ReminderCard({ r, onOpen, enter, index }: { r
         </View>
         <View style={{ flex: 1, marginHorizontal: 12 }}>
           <View style={[styles.kindChip, { backgroundColor: tint }]}>
-            <Text style={styles.kindText}>{r.kind === 'other' ? r.title.slice(0, 24) : REMINDER_LABELS[r.kind]}</Text>
+            <Text style={[styles.kindText, { color: onColor(tint) }]}>{r.kind === 'other' ? r.title.slice(0, 24) : REMINDER_LABELS[r.kind]}</Text>
           </View>
           <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600', marginTop: 6 }} numberOfLines={2}>{title}</Text>
           {r.amount_paise != null ? <Text style={[fonts.heading, { color: colors.text, marginTop: 3, fontSize: 15, letterSpacing: 0 }]}>{formatPaise(r.amount_paise)}</Text> : null}
         </View>
         <View style={[styles.due, { borderColor: colors.border, borderRadius: Math.min(radii.chip, 10) }]}>
-          <Text style={[styles.dueHead, { backgroundColor: r.due_at && r.due_at < Date.now() && !r.status ? colors.danger : tint }]}>{boxHeader(r)}</Text>
+          <Text style={[styles.dueHead, { backgroundColor: r.due_at && r.due_at < Date.now() && !r.status ? colors.danger : tint, color: onColor(r.due_at && r.due_at < Date.now() && !r.status ? colors.danger : tint) }]}>{boxHeader(r)}</Text>
           <Text style={[styles.dueDate, { color: colors.text }]}>{r.due_at ? dueLabel(r.due_at) : 'No date'}</Text>
           {r.due_at && timed ? <Text style={[styles.dueTime, { color: colors.textMuted }]}>{time12(r.due_at).toLowerCase()}</Text> : null}
         </View>
@@ -180,10 +181,10 @@ const ReminderCard = memo(function ReminderCard({ r, onOpen, enter, index }: { r
               <View>
                 <Ionicons name="checkmark-circle-outline" size={18} color={colors.success} />
                 <Animated.View style={[StyleSheet.absoluteFill, { opacity: done, transform: [{ scale: done.interpolate({ inputRange: [0, 1], outputRange: [0.2, 1] }) }] }]}>
-                  <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
+                  <Ionicons name="checkmark-circle" size={18} color={colors.onSuccess} />
                 </Animated.View>
               </View>
-              <Text style={[styles.actionText, { color: leaving === 'done' ? '#FFFFFF' : colors.success }]}>Done</Text>
+              <Text style={[styles.actionText, { color: leaving === 'done' ? colors.onSuccess : colors.success }]}>Done</Text>
             </PressableScale>
           </>
         )}
@@ -241,9 +242,9 @@ const styles = StyleSheet.create({
   cardMain: { flexDirection: 'row', alignItems: 'center', padding: 14 },
   icon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   kindChip: { alignSelf: 'flex-start', borderRadius: 3, paddingHorizontal: 6, paddingVertical: 2 },
-  kindText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  kindText: { fontSize: 11, fontWeight: '700' },
   due: { borderWidth: 1, borderRadius: 4, minWidth: 96, alignItems: 'center', overflow: 'hidden', paddingBottom: 6 },
-  dueHead: { color: '#fff', fontSize: 11, alignSelf: 'stretch', textAlign: 'center', paddingVertical: 2, marginBottom: 4 },
+  dueHead: { fontSize: 11, alignSelf: 'stretch', textAlign: 'center', paddingVertical: 2, marginBottom: 4 },
   dueDate: { fontSize: 13, fontWeight: '600', paddingHorizontal: 6 },
   dueTime: { fontSize: 12, marginTop: 2 },
   actions: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8, paddingVertical: 8 },

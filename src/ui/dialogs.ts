@@ -48,7 +48,7 @@ export function toast(message: string): void {
         bottom: '96px',
         transform: 'translateX(-50%)',
         background: 'rgba(20,20,20,0.9)',
-        color: '#fff',
+        color: '#FFFFFF',
         padding: '10px 16px',
         borderRadius: '20px',
         fontFamily: 'system-ui, sans-serif',

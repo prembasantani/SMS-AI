@@ -7,6 +7,7 @@ import { Button, Chip, Ionicons, SectionTitle, Sheet, type IconName } from './co
 import { deleteGroup, saveGroup, type MessageGroup } from './data';
 import { confirm, errorText, info, toast } from './dialogs';
 import { useTheme } from './theme';
+import { onColor } from './themes';
 
 export const GROUP_ICONS: IconName[] = [
   'people-outline',
@@ -133,7 +134,7 @@ export function GroupSheet({ visible, group, order, onClose, onSaved }: { visibl
               style={[styles.swatch, { backgroundColor: c, borderColor: c === color ? colors.text : 'transparent' }]}
               testID={`group-color-${c}`}
             >
-              {c === color ? <Ionicons name="checkmark" size={18} color="#fff" /> : null}
+              {c === color ? <Ionicons name="checkmark" size={18} color={onColor(c)} /> : null}
             </Pressable>
           ))}
         </View>

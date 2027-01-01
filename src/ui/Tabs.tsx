@@ -4,6 +4,7 @@ import { Animated, Pressable, ScrollView, StyleSheet, Text, View, type LayoutRec
 import { Ionicons, type IconName } from './components';
 import { NATIVE } from './motion';
 import { useTheme } from './theme';
+import { readable } from './themes';
 
 export interface TabItem {
   key: string;
@@ -18,9 +19,9 @@ export interface TabItem {
 const BASE = 100;
 
 /**
- * Tab row with an indicator that slides and stretches to the selected tab. Bar style moves on the native
- * driver (translate + scaleX); the pill style animates its width too, so it runs on the JS driver (one view).
- * Scrollable rows keep the selected tab in view.
+ * Tab row with an indicator that slides and stretches to the selected tab entirely on the native driver
+ * (translateX + scaleX), keeping tab switching instant and smooth even on large lists.
+ * Scrollable rows keep the selected tab in view and inset the pill so it never overlaps neighbours.
  */
 export function SlidingTabs({
   items,
@@ -42,48 +43,43 @@ export function SlidingTabs({
   const { colors, deco, reduceMotion, fonts } = useTheme();
   const pill = deco.tabIndicator === 'pill';
   const [layouts, setLayouts] = useState<Record<string, LayoutRectangle>>({});
-  // fresh values when the indicator style changes: a value moved to the native driver cannot go back to JS
-  const { x, w, placed } = useMemo(() => ({ x: new Animated.Value(0), w: new Animated.Value(0), placed: { current: false } }), [pill]);
+  const { x, w, placed } = useMemo(() => ({ x: new Animated.Value(0), w: new Animated.Value(BASE), placed: { current: false } }), []);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const driver = pill ? false : NATIVE;
 
   const target = layouts[value];
+  const inset = pill ? 4 : 12;
   useEffect(() => {
     if (!target) return;
-    const tx = target.x + (pill ? 0 : 12);
-    const tw = Math.max(8, target.width - (pill ? 0 : 24));
+    const tx = target.x + inset;
+    const tw = Math.max(8, target.width - inset * 2);
     if (!placed.current || reduceMotion) {
       x.setValue(tx);
       w.setValue(tw);
       placed.current = true;
     } else {
       Animated.parallel([
-        Animated.spring(x, { toValue: tx, useNativeDriver: driver, damping: 20, stiffness: 240, mass: 0.9 }),
-        Animated.spring(w, { toValue: tw, useNativeDriver: driver, damping: 20, stiffness: 240, mass: 0.9 }),
+        Animated.spring(x, { toValue: tx, useNativeDriver: NATIVE, damping: 26, stiffness: 360, mass: 0.7 }),
+        Animated.spring(w, { toValue: tw, useNativeDriver: NATIVE, damping: 26, stiffness: 360, mass: 0.7 }),
       ]).start();
     }
     if (scrollable) scroll.current?.scrollTo({ x: Math.max(0, target.x - 48), animated: !reduceMotion });
-  }, [target?.x, target?.width, pill, reduceMotion, scrollable, driver, x, w]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [target?.x, target?.width, inset, reduceMotion, scrollable, x, w]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const indicator = target ? (
-    pill ? (
-      <Animated.View
-        pointerEvents="none"
-        style={[styles.pill, { backgroundColor: colors.primarySoft, width: w, transform: [{ translateX: x }] }]}
-      />
-    ) : (
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.bar,
-          {
-            backgroundColor: colors.primary,
-            width: BASE,
-            transform: [{ translateX: Animated.add(x, Animated.multiply(Animated.add(w, -BASE), 0.5)) }, { scaleX: Animated.divide(w, BASE) }],
-          },
-        ]}
-      />
-    )
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        pill ? styles.pill : styles.bar,
+        {
+          backgroundColor: pill ? colors.primarySoft : colors.primary,
+          width: BASE,
+          transform: [
+            { translateX: Animated.add(x, Animated.multiply(Animated.add(w, -BASE), 0.5)) },
+            { scaleX: Animated.divide(w, BASE) },
+          ],
+        },
+      ]}
+    />
   ) : null;
 
   const row = (
@@ -91,7 +87,10 @@ export function SlidingTabs({
       {indicator}
       {items.map((it) => {
         const active = it.key === value;
-        const tint = active ? colors.primary : colors.textMuted;
+        const activeBg = pill ? colors.primarySoft : colors.header;
+        const activeText = pill ? colors.onPrimarySoft : colors.onHeader;
+        const activeIcon = pill ? colors.onPrimarySoft : readable(colors.primary, activeBg);
+        const iconTint = it.color ? readable(it.color, active ? activeBg : colors.header, 3) : active ? activeIcon : colors.textMuted;
         return (
           <Pressable
             key={it.key}
@@ -105,10 +104,14 @@ export function SlidingTabs({
             accessibilityState={{ selected: active }}
             accessibilityLabel={it.accessibilityLabel ?? `${it.label}${it.badge ? `, ${it.badge} unread` : ''}`}
             testID={it.testID}
-            style={[styles.tab, !scrollable && { flex: 1, justifyContent: 'center' }, pill && { marginHorizontal: 2 }]}
+            style={[
+              styles.tab,
+              !scrollable && { flex: 1, justifyContent: 'center' },
+              scrollable && { marginHorizontal: 3 },
+            ]}
           >
-            {it.icon ? <Ionicons name={it.icon} size={16} color={it.color ?? tint} style={{ marginRight: 6 }} /> : null}
-            <Text style={[active ? fonts.heading : { fontWeight: '600' }, { color: active ? colors.text : colors.textMuted, fontSize: 14, letterSpacing: 0 }]} numberOfLines={1}>
+            {it.icon ? <Ionicons name={it.icon} size={16} color={iconTint} style={{ marginRight: 6 }} /> : null}
+            <Text style={[active ? fonts.heading : { fontWeight: '600' }, { color: active ? activeText : colors.textMuted, fontSize: 14, letterSpacing: 0 }]} numberOfLines={1}>
               {it.label}
             </Text>
             {it.badge ? (
@@ -139,8 +142,8 @@ export function SlidingTabs({
 const styles = StyleSheet.create({
   wrap: { borderBottomWidth: StyleSheet.hairlineWidth },
   row: { flexDirection: 'row', alignItems: 'center', minHeight: 50 },
-  tab: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 14 },
-  bar: { position: 'absolute', left: 0, bottom: 0, height: 3, borderTopLeftRadius: 3, borderTopRightRadius: 3 },
-  pill: { position: 'absolute', left: 0, top: 7, bottom: 7, borderRadius: 18 },
+  tab: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 14, zIndex: 1 },
+  bar: { position: 'absolute', left: 0, bottom: 0, height: 3, borderTopLeftRadius: 3, borderTopRightRadius: 3, zIndex: 0 },
+  pill: { position: 'absolute', left: 0, top: 8, bottom: 8, borderRadius: 16, zIndex: 0 },
   badge: { minWidth: 20, height: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
 });
