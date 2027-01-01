@@ -6,10 +6,11 @@
  */
 import { useEffect, useState } from 'react';
 
-import { analyze, dedupeKeyMatches, normalizeCounterparty } from '../core';
+import { analyze, dedupeKeyMatches, normalizeCounterparty, PARSER_VERSION } from '../core';
 import type { AccountRef, Analysis, CategoryOverrides, ParsedTxn, RawSms } from '../core/types';
 import { chunk, db, write, type Db } from './database';
 import { emit } from './events';
+import { resolveAccountsTx } from './identity';
 import { DEMO_PREFIX, fingerprint, prefixFor, threadKeyFor, type Source } from './keys';
 import { formatPaise, reminderKey, reminderNotifyAt } from './ledger';
 import { native, smsAvailable, type DeviceSms } from './native';
@@ -83,12 +84,12 @@ interface IngestOptions {
 }
 
 function fallbackAnalysis(address: string): Analysis {
-  return { bucket: 'important', type: 'unknown', senderName: address, otp: null, txn: null, reminder: null, balance: null };
+  return { bucket: 'important', type: 'unknown', senderName: address, otp: null, txn: null, reminder: null, balance: null, parsedBy: 'generic', confidence: 'low', reason: 'analysis failed' };
 }
 
 function analyseSafe(m: Incoming, overrides: CategoryOverrides): Analysis {
   if (m.box !== 'inbox') {
-    return { bucket: 'important', type: 'personal', senderName: m.address, otp: null, txn: null, reminder: null, balance: null };
+    return { bucket: 'important', type: 'personal', senderName: m.address, otp: null, txn: null, reminder: null, balance: null, parsedBy: 'generic', confidence: 'high' };
   }
   try {
     return analyze({ id: m.rawId, address: m.address, body: m.body, date: m.date }, overrides);
@@ -145,9 +146,9 @@ const DEDUPE_WINDOW = 2 * 60_000;
 
 async function findDuplicate(d: Db, source: string, id: string, txn: ParsedTxn, prefix: string): Promise<string | null> {
   const rows = await d.getAllAsync<TxnCandidate>(
-    `SELECT t.id, t.account_key, t.direction, t.amount_paise, t.reference, t.occurred_at, t.counterparty, t.category_id,
-        t.is_transfer, t.balance_paise, t.avail_limit_paise, a.issuer_id, a.issuer_name, a.kind, a.last
-     FROM txns t LEFT JOIN accounts a ON a.key = t.account_key
+    `SELECT t.id, t.raw_account_key AS account_key, t.direction, t.amount_paise, t.reference, t.occurred_at, t.counterparty,
+        t.category_id, t.is_transfer, t.balance_paise, t.avail_limit_paise, a.issuer_id, a.issuer_name, a.kind, a.last
+     FROM txns t LEFT JOIN accounts a ON a.key = t.raw_account_key
      WHERE t.source = ? AND t.id <> ? AND t.duplicate_of IS NULL AND (
        (t.reference IS NOT NULL AND t.reference = ?) OR
        (t.amount_paise = ? AND t.direction = ? AND t.occurred_at BETWEEN ? AND ?))
@@ -235,10 +236,13 @@ async function deriveTx(d: Db, m: Incoming, messageId: string, fp: string, a: An
         cpNorm = cp.toLowerCase();
       }
     }
+    const hint = t.accountHint ?? null;
     await d.runAsync(
       `INSERT OR REPLACE INTO txns (id, source, message_id, account_key, direction, amount_paise, counterparty, counterparty_norm,
-         category_id, is_transfer, reference, balance_paise, avail_limit_paise, occurred_at, duplicate_of, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         category_id, is_transfer, reference, balance_paise, avail_limit_paise, occurred_at, duplicate_of, note,
+         raw_account_key, hint_issuer, hint_kind, hint_last, account_match, unassigned_reason, parsed_by, confidence,
+         total_limit_paise)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       fp,
       m.source,
       messageId,
@@ -254,7 +258,17 @@ async function deriveTx(d: Db, m: Incoming, messageId: string, fp: string, a: An
       t.availableLimitPaise,
       t.occurredAt || m.date,
       dup,
+      acctKey,
+      hint ? hint.issuerId : null,
+      hint ? hint.kind : null,
+      hint ? hint.last : null,
+      acctKey ? 'exact' : null,
+      acctKey ? null : t.unresolvedReason ?? null,
+      a.parsedBy ?? null,
+      a.confidence ?? null,
+      t.totalLimitPaise ?? null,
     );
+    if (acctKey && t.totalLimitPaise != null) await d.runAsync('UPDATE accounts SET total_limit_paise = ? WHERE key = ?', t.totalLimitPaise, acctKey);
     if (acctKey && t.balancePaise != null) await setStatedBalance(d, acctKey, t.balancePaise, m.date);
     if (acctKey && t.availableLimitPaise != null) await setStatedLimit(d, acctKey, t.availableLimitPaise, m.date);
   }
@@ -262,8 +276,21 @@ async function deriveTx(d: Db, m: Incoming, messageId: string, fp: string, a: An
     const ref = usableAccount(a.balance.account);
     if (ref) {
       const key = await upsertAccount(d, m.source, prefix, ref, m.date);
-      if (ref.kind === 'credit_card') await setStatedLimit(d, key, a.balance.balancePaise, m.date);
+      const kind = ref.kind === 'credit_card' ? 'limit' : 'balance';
+      if (kind === 'limit') await setStatedLimit(d, key, a.balance.balancePaise, m.date);
       else await setStatedBalance(d, key, a.balance.balancePaise, m.date);
+      await d.runAsync(
+        `INSERT OR REPLACE INTO stated_balances (id, source, message_id, raw_account_key, account_key, kind, paise, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        fp,
+        m.source,
+        messageId,
+        key,
+        key,
+        kind,
+        a.balance.balancePaise,
+        m.date,
+      );
     }
   }
   if (a.reminder) {
@@ -317,9 +344,9 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
     let count = 0;
     const insert = await d.prepareAsync(
       `INSERT OR IGNORE INTO messages (id, fp, source, device_id, device_thread_id, thread_key, address, body, date, read,
-         box, sub_id, bucket, type, sender_name, otp)
+         box, sub_id, bucket, type, sender_name, otp, parsed_by, confidence)
        VALUES ($id, $fp, $source, $device_id, $device_thread_id, $thread_key, $address, $body, $date, $read,
-         $box, $sub_id, $bucket, $type, $sender_name, $otp)`,
+         $box, $sub_id, $bucket, $type, $sender_name, $otp, $parsed_by, $confidence)`,
     );
     const touched = new Set<string>();
     try {
@@ -341,6 +368,8 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
           $type: p.a.type,
           $sender_name: p.a.senderName || p.m.address,
           $otp: p.a.otp,
+          $parsed_by: p.a.parsedBy ?? null,
+          $confidence: p.a.confidence ?? null,
         });
         if (res.changes === 0) {
           // already imported: only the read flag can change on the device side
@@ -356,6 +385,7 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
       await insert.finalizeAsync();
     }
     await refreshThreadsTx([...touched]);
+    if (count > 0) await resolveAccountsTx(d);
     return count;
   });
   if (opts.autoNotify && smsAvailable()) {
@@ -519,6 +549,7 @@ export function syncNow(): Promise<void> {
   }
   running = (async () => {
     try {
+      await upgradeParserIfNeeded();
       do {
         again = false;
         await deviceSyncOnce();
@@ -598,10 +629,11 @@ export function loadDemoData(): Promise<void> {
 export function removeDemoData(): Promise<void> {
   return exclusive('demo', async () => {
     await write(async (d) => {
-      for (const table of ['messages', 'txns', 'accounts', 'reminders', 'threads']) {
+      for (const table of ['messages', 'txns', 'accounts', 'reminders', 'threads', 'stated_balances', 'account_rules']) {
         await d.runAsync(`DELETE FROM ${table} WHERE source = 'demo'`);
       }
       await d.runAsync(`DELETE FROM txn_edits WHERE fp LIKE 'demo:%'`);
+      await d.runAsync(`DELETE FROM account_state WHERE key LIKE 'demo:%'`);
       await d.runAsync(`DELETE FROM reminder_state WHERE key LIKE 'demo:%'`);
       await d.runAsync(`DELETE FROM blocked WHERE key LIKE 'demo:%'`);
     });
@@ -615,7 +647,7 @@ export function removeDemoData(): Promise<void> {
 export async function rebuildFromSms(): Promise<void> {
   await exclusive('rebuild', async () => {
     await write(async (d) => {
-      for (const table of ['messages', 'txns', 'accounts', 'reminders', 'threads']) {
+      for (const table of ['messages', 'txns', 'accounts', 'reminders', 'threads', 'stated_balances']) {
         await d.runAsync(`DELETE FROM ${table} WHERE source = 'device'`);
       }
       await d.runAsync(`DELETE FROM settings WHERE key IN (?, ?, ?)`, K_FULL_DONE, K_CURSOR, K_NEWEST);
@@ -630,7 +662,11 @@ export async function rebuildFromSms(): Promise<void> {
  * Derived rows are regenerated; user edits are untouched.
  */
 export function reanalyzeAll(): Promise<void> {
-  return exclusive('reanalyze', async () => {
+  return exclusive('reanalyze', reanalyzeJob);
+}
+
+async function reanalyzeJob(): Promise<void> {
+  {
     const overrides = await listOverrides();
     const total = (await db().getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM messages'))?.n ?? 0;
     setState({ total });
@@ -638,6 +674,7 @@ export function reanalyzeAll(): Promise<void> {
       await d.runAsync(`DELETE FROM txns WHERE source <> 'manual'`);
       await d.runAsync('DELETE FROM accounts');
       await d.runAsync('DELETE FROM reminders');
+      await d.runAsync('DELETE FROM stated_balances');
     });
     let processed = 0;
     let cursor: { date: number; id: string } | null = null;
@@ -686,16 +723,19 @@ export function reanalyzeAll(): Promise<void> {
       await write(async (d) => {
         for (const { r, m, a } of analysed) {
           await d.runAsync(
-            'UPDATE messages SET bucket = ?, type = ?, sender_name = ?, otp = ? WHERE id = ?',
+            'UPDATE messages SET bucket = ?, type = ?, sender_name = ?, otp = ?, parsed_by = ?, confidence = ? WHERE id = ?',
             a.bucket,
             a.type,
             a.senderName || r.address,
             a.otp,
+            a.parsedBy ?? null,
+            a.confidence ?? null,
             r.id,
           );
           if (m.box === 'inbox') await deriveTx(d, m, r.id, r.fp, a, newReminders);
         }
         await refreshThreadsTx(rows.map((r) => r.thread_key));
+        await resolveAccountsTx(d);
       });
       const lastRow = rows[rows.length - 1];
       cursor = { date: lastRow.date, id: lastRow.id };
@@ -703,6 +743,50 @@ export function reanalyzeAll(): Promise<void> {
       setState({ processed });
       await yieldToUi();
     }
+    await setSetting(K_PARSER, String(PARSER_VERSION));
     await checkBudgetAlerts();
-  });
+  }
+}
+
+const K_PARSER = 'parser.version';
+
+/**
+ * After an app update with a new parser (v1 -> v2 upgrade included), stored messages are analysed again
+ * once so their accounts, balances and tabs follow the new rules. Fresh installs just record the version.
+ */
+async function upgradeParserIfNeeded(): Promise<void> {
+  if ((await getSetting(K_PARSER)) === String(PARSER_VERSION)) return;
+  const n = (await db().getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM messages'))?.n ?? 0;
+  if (n === 0) {
+    await setSetting(K_PARSER, String(PARSER_VERSION));
+    return;
+  }
+  setState({ phase: 'reanalyze', processed: 0, total: n, error: null });
+  await reanalyzeJob();
+  emit('messages', 'money', 'reminders', 'budgets');
+}
+
+/**
+ * Imports messages that did not come from the device reader (tests; future importers). Each message is
+ * ingested like a device or demo row, then the account resolution pass runs.
+ */
+export async function importMessages(
+  list: Array<RawSms & { box?: 'inbox' | 'sent' | 'outbox' | 'failed'; read?: boolean; threadId?: string }>,
+  source: 'device' | 'demo' = 'device',
+): Promise<number> {
+  const overrides = await listOverrides();
+  return ingest(
+    list.map((s) => ({
+      source,
+      rawId: s.id,
+      deviceThreadId: s.threadId ?? null,
+      address: s.address,
+      body: s.body,
+      date: s.date,
+      read: s.read ?? true,
+      box: s.box ?? 'inbox',
+      subId: -1,
+    })),
+    { overrides, autoNotify: false },
+  );
 }

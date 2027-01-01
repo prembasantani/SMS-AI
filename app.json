@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Khata",
-    "slug": "khata",
+    "name": "SMS AI",
+    "slug": "sms-ai",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -13,7 +13,7 @@
       "package": "com.prem.khata",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#0F3B2E",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -40,14 +40,38 @@
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "SMS AI",
+      "shortName": "SMS AI",
+      "backgroundColor": "#0F3B2E"
     },
     "plugins": [
       "expo-sqlite",
       "expo-sharing",
-      "expo-font",
-      "expo-build-properties",
-      "./plugins/withKhataAndroid"
-    ]
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/SpaceGrotesk-Bold.ttf",
+            "./assets/fonts/SpaceMono-Bold.ttf"
+          ]
+        }
+      ],
+      "./plugins/withKhataAndroid",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0F3B2E",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "dark": {
+            "backgroundColor": "#0F3B2E",
+            "image": "./assets/splash-icon.png"
+          }
+        }
+      ]
+    ],
+    "backgroundColor": "#0F3B2E"
   }
 }

@@ -2,15 +2,18 @@
  * Queries and user mutations. User edits live in their own tables (txn_edits, category_overrides,
  * reminder_state, budgets, blocked, settings) so a re-sync or rebuild never loses them.
  */
-import { CATEGORIES, normalizeCounterparty } from '../core';
+import { CATEGORIES, ISSUER_BY_ID, normalizeCounterparty, parseKey, type AccountMatch } from '../core';
 import type { AccountKind, Bucket, Direction, MessageType, ReminderKind } from '../core/types';
+import { resolveAccountsTx } from './identity';
 import { chunk, db, placeholders, write, type Db } from './database';
 import { emit } from './events';
-import { hash32, threadKeyFor } from './keys';
+import { DEMO_PREFIX, hash32, threadKeyFor } from './keys';
 import {
   alertsToFire,
   budgetProgress,
   CASH_ACCOUNT_KEY,
+  computeBalance,
+  isSpend,
   formatPaise,
   monthRange,
   OVERALL_BUDGET,
@@ -56,11 +59,46 @@ export interface ThreadRow {
   unread: number;
   total: number;
   blocked: number;
+  /** primary tab (v2); blocked threads are 'spam' */
+  tab: InboxTab;
 }
+
+// ---------- tabs and groups (v2) ----------
+
+export type InboxTab = 'personal' | 'transactions' | 'updates' | 'promotions' | 'spam' | `group:${string}`;
+export type BaseTab = 'personal' | 'transactions' | 'updates' | 'promotions' | 'spam';
+/** any rule matches */
+export interface GroupRules {
+  senders?: string[];
+  keywords?: string[];
+  types?: MessageType[];
+}
+export interface MessageGroup {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  rules: GroupRules;
+  order: number;
+}
+
+/**
+ * Primary tab of a thread: phone numbers are Personal (saved or not) unless they only ever sent spam; a
+ * sender with a transaction is Transactions; otherwise the latest received message decides (promotional ->
+ * Promotions, spam -> Spam, OTP / delivery / service / reminder / unknown -> Updates). Blocked -> Spam.
+ */
+const TAB_SQL = `CASE
+    WHEN b.key IS NOT NULL THEN 'spam'
+    WHEN t.is_phone = 1 THEN CASE WHEN t.has_spam = 1 AND t.has_personal = 0 AND c.name IS NULL THEN 'spam' ELSE 'personal' END
+    WHEN t.has_txn = 1 THEN 'transactions'
+    WHEN t.last_type = 'spam' THEN 'spam'
+    WHEN t.last_type = 'promotional' THEN 'promotions'
+    ELSE 'updates'
+  END`;
 
 const THREAD_SELECT = `
   SELECT t.*, COALESCE(c.name, t.sender_name) AS name, c.name AS contact_name,
-    CASE WHEN b.key IS NULL THEN 0 ELSE 1 END AS blocked
+    CASE WHEN b.key IS NULL THEN 0 ELSE 1 END AS blocked, ${TAB_SQL} AS tab
   FROM threads t
   LEFT JOIN contacts c ON c.key = t.key
   LEFT JOIN blocked b ON b.key = t.key`;
@@ -128,17 +166,30 @@ export interface MessageRow {
   txn_acct: string | null;
   txn_excluded: number | null;
   txn_dup: string | null;
+  /** v2: how the transaction's account was chosen, null if unassigned */
+  txn_match: AccountMatch | null;
+  /** 1 when the user picked the account themselves (then the 'auto' mark is hidden) */
+  txn_acct_edited: number | null;
+  parsed_by: string | null;
+  confidence: string | null;
+  /** v2: sent by the user (device store type sent / outbox / failed, or sent from the app) */
+  isMine: boolean;
 }
 
+/** Device store types the user wrote. Drafts are never imported. */
+const MINE_SQL = `CASE WHEN m.box IN ('sent', 'outbox', 'failed', 'queued') OR m.source = 'app' THEN 1 ELSE 0 END`;
+
 export async function listMessages(threadKey: string, limit: number): Promise<MessageRow[]> {
-  return db().getAllAsync<MessageRow>(
+  const rows = await db().getAllAsync<Omit<MessageRow, 'isMine'> & { is_mine: number }>(
     `SELECT m.*, v.id AS txn_id, v.direction AS txn_direction, v.amount_paise AS txn_amount, v.cat AS txn_cat,
-        v.acct AS txn_acct, v.excluded AS txn_excluded, v.duplicate_of AS txn_dup
+        v.acct AS txn_acct, v.excluded AS txn_excluded, v.duplicate_of AS txn_dup, v.account_match AS txn_match, v.acct_edited AS txn_acct_edited,
+        ${MINE_SQL} AS is_mine
      FROM messages m LEFT JOIN v_txns v ON v.message_id = m.id
      WHERE m.thread_key = ? ORDER BY m.date DESC LIMIT ?`,
     threadKey,
     limit,
   );
+  return rows.map(({ is_mine, ...r }) => ({ ...r, isMine: is_mine === 1 }));
 }
 
 export async function markThreadRead(key: string): Promise<void> {
@@ -240,9 +291,11 @@ export async function deleteLocalTx(d: Db, rows: { id: string; thread_key: strin
     const ph = placeholders(part.length);
     await d.runAsync(`DELETE FROM txns WHERE message_id IN (${ph})`, ...part);
     await d.runAsync(`DELETE FROM reminders WHERE message_id IN (${ph})`, ...part);
+    await d.runAsync(`DELETE FROM stated_balances WHERE message_id IN (${ph})`, ...part);
     await d.runAsync(`DELETE FROM messages WHERE id IN (${ph})`, ...part);
   }
   await refreshThreadsTx(rows.map((r) => r.thread_key));
+  await resolveAccountsTx(d);
 }
 
 export async function deleteThread(key: string): Promise<void> {
@@ -300,7 +353,7 @@ export async function setBlocked(key: string, blocked: boolean): Promise<void> {
 
 export async function listBlocked(): Promise<ThreadRow[]> {
   return db().getAllAsync<ThreadRow>(
-    `SELECT t.*, COALESCE(c.name, t.sender_name, b.key) AS name, c.name AS contact_name, 1 AS blocked
+    `SELECT t.*, COALESCE(c.name, t.sender_name, b.key) AS name, c.name AS contact_name, 1 AS blocked, 'spam' AS tab
      FROM blocked b LEFT JOIN threads t ON t.key = b.key LEFT JOIN contacts c ON c.key = b.key
      ORDER BY b.created_at DESC`,
   );
@@ -332,17 +385,67 @@ export interface AccountRow {
   first_seen: number;
   last_seen: number;
   txn_count: number;
+  /** v2: canonical key (equals key for every listed account) */
+  resolved_key: string | null;
+  total_limit_paise: number | null;
+  /** v2: a debit card's bank account (auto-linked when the issuer has exactly one bank account) */
+  linkedTo: string | null;
+  /** v2: true when linkedTo was chosen automatically ("Linked automatically · Change") */
+  linkAuto: boolean;
+  /** v2: debit cards linked to this bank account (their transactions count for its balance and statement) */
+  linkedCards: string[];
+  /** v2: true for `issuer:debit_card:last` accounts */
+  isDebitCard: boolean;
 }
 
+type AccountDbRow = Omit<AccountRow, 'linkedTo' | 'linkAuto' | 'linkedCards' | 'isDebitCard'> & {
+  link_set: number | null;
+  user_linked_to: string | null;
+};
+
+const unprefixed = (key: string) => (key.startsWith(DEMO_PREFIX) ? key.slice(DEMO_PREFIX.length) : key);
+const keyKind = (key: string) => parseKey(unprefixed(key))?.kind ?? null;
+
+/** Adds debit-card links: the user's choice, else the issuer's only bank account. */
+function withLinks(rows: AccountDbRow[]): AccountRow[] {
+  const banks = rows.filter((r) => keyKind(r.key) === 'bank');
+  const out: AccountRow[] = rows.map(({ link_set, user_linked_to, ...r }) => {
+    const isDebitCard = keyKind(r.key) === 'debit_card';
+    let linkedTo: string | null = null;
+    let linkAuto = false;
+    if (isDebitCard) {
+      const same = banks.filter((b) => b.source === r.source && b.issuer_id === r.issuer_id);
+      if (link_set === 1) linkedTo = user_linked_to && banks.some((b) => b.key === user_linked_to) ? user_linked_to : null;
+      else if (same.length === 1) {
+        linkedTo = same[0].key;
+        linkAuto = true;
+      }
+    }
+    return { ...r, linkedTo, linkAuto, linkedCards: [], isDebitCard };
+  });
+  const byKey = new Map(out.map((a) => [a.key, a]));
+  for (const a of out) if (a.linkedTo) byKey.get(a.linkedTo)?.linkedCards.push(a.key);
+  return out;
+}
+
+const ACCOUNT_SELECT = `
+  SELECT a.*, s.link_set, s.linked_to AS user_linked_to,
+    (SELECT COUNT(*) FROM v_txns v WHERE v.acct = a.key AND v.excluded = 0 AND v.duplicate_of IS NULL) AS txn_count
+  FROM accounts a LEFT JOIN account_state s ON s.key = a.key`;
+
+/** Accounts the user sees: short masks merged into their longer account and ambiguous masks are hidden. */
 export async function listAccounts(): Promise<AccountRow[]> {
-  return db().getAllAsync<AccountRow>(
-    `SELECT a.*, (SELECT COUNT(*) FROM v_txns v WHERE v.acct = a.key AND v.excluded = 0 AND v.duplicate_of IS NULL) AS txn_count
-     FROM accounts a ORDER BY a.kind, a.last_seen DESC`,
+  const rows = await db().getAllAsync<AccountDbRow>(
+    `${ACCOUNT_SELECT} WHERE a.resolved_key = a.key ORDER BY a.kind, a.last_seen DESC`,
   );
+  return withLinks(rows);
 }
 
 export async function getAccount(key: string): Promise<AccountRow | null> {
-  return db().getFirstAsync<AccountRow>(`SELECT a.*, 0 AS txn_count FROM accounts a WHERE a.key = ?`, key);
+  const listed = (await listAccounts()).find((a) => a.key === key);
+  if (listed) return listed;
+  const r = await db().getFirstAsync<AccountDbRow>(`${ACCOUNT_SELECT} WHERE a.key = ?`, key);
+  return r ? withLinks([r])[0] : null;
 }
 
 export interface TxnRow {
@@ -368,6 +471,19 @@ export interface TxnRow {
   body: string | null;
   sender_name: string | null;
   thread_key: string | null;
+  /** v2 */
+  raw_account_key: string | null;
+  hint_issuer: string | null;
+  hint_kind: string | null;
+  hint_last: string | null;
+  /** null when unassigned. Ignore it when acct_edited = 1 (the user picked the account). */
+  account_match: AccountMatch | null;
+  /** 1 when the user picked the account for this transaction */
+  acct_edited: number;
+  unassigned_reason: string | null;
+  parsed_by: string | null;
+  confidence: string | null;
+  total_limit_paise: number | null;
 }
 
 const TXN_SELECT = `
@@ -419,10 +535,14 @@ export async function latestTxnAt(): Promise<number | null> {
   return r?.t ?? null;
 }
 
+/** An account's statement; for a bank account it includes the debit cards linked to it. */
 export async function statement(accountKey: string, limit: number): Promise<TxnRow[]> {
+  const acc = await getAccount(accountKey);
+  const keys = [accountKey, ...(acc?.linkedCards ?? [])];
   return db().getAllAsync<TxnRow>(
-    `${TXN_SELECT} WHERE v.acct = ? AND v.excluded = 0 AND v.duplicate_of IS NULL ORDER BY v.occurred_at DESC LIMIT ?`,
-    accountKey,
+    `${TXN_SELECT} WHERE v.acct IN (${placeholders(keys.length)}) AND v.excluded = 0 AND v.duplicate_of IS NULL
+     ORDER BY v.occurred_at DESC LIMIT ?`,
+    ...keys,
     limit,
   );
 }
@@ -438,19 +558,28 @@ export async function categoryTxns(categoryId: string, start: number, end: numbe
   );
 }
 
-export async function needsReview(): Promise<TxnRow[]> {
+/**
+ * v2 "Unassigned": transactions that the final resolution pass could not attach to an account
+ * (unassigned_reason says why). Shown as a quiet row at the end of Money; the owner fixes them by hand.
+ */
+export async function unassigned(): Promise<TxnRow[]> {
   return db().getAllAsync<TxnRow>(
     `${TXN_SELECT} WHERE v.acct IS NULL AND v.excluded = 0 AND v.duplicate_of IS NULL AND v.source <> 'manual'
      ORDER BY v.occurred_at DESC LIMIT 500`,
   );
 }
 
-export async function needsReviewCount(): Promise<number> {
+export async function unassignedCount(): Promise<number> {
   const r = await db().getFirstAsync<{ n: number }>(
     `SELECT COUNT(*) AS n FROM v_txns v WHERE v.acct IS NULL AND v.excluded = 0 AND v.duplicate_of IS NULL AND v.source <> 'manual'`,
   );
   return r?.n ?? 0;
 }
+
+/** @deprecated v1 name; same as unassigned(). */
+export const needsReview = unassigned;
+/** @deprecated v1 name; same as unassignedCount(). */
+export const needsReviewCount = unassignedCount;
 
 export async function getTxn(id: string): Promise<TxnRow | null> {
   return db().getFirstAsync<TxnRow>(`${TXN_SELECT} WHERE v.id = ?`, id);
@@ -490,10 +619,30 @@ export async function setTxnCategory(id: string, categoryId: string, always: boo
   void checkBudgetAlerts();
 }
 
+/**
+ * Sets a transaction's account. When the transaction was unassigned and the text named an issuer / kind /
+ * digits, the choice is also remembered as a learned mapping and applied to every other message with the
+ * same hint, now and in future imports (listAccountRules / removeAccountRule).
+ */
 export async function setTxnAccount(id: string, accountKey: string | null): Promise<void> {
+  const t = await getTxn(id);
   await write(async (d) => {
     await upsertEdit(d, id, 'account_key', accountKey);
-  }, { transaction: false });
+    if (accountKey && t && t.acct == null && t.source !== 'manual' && t.hint_issuer && t.hint_kind) {
+      await d.runAsync(
+        `INSERT OR REPLACE INTO account_rules (id, source, issuer_id, kind, last, account_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `${t.source}|${t.hint_issuer}|${t.hint_kind}|${t.hint_last ?? ''}`,
+        t.source,
+        t.hint_issuer,
+        t.hint_kind,
+        t.hint_last ?? '',
+        accountKey,
+        Date.now(),
+      );
+      await resolveAccountsTx(d);
+    }
+  });
   emit('money', 'messages');
 }
 
@@ -760,3 +909,335 @@ export async function messageCount(): Promise<number> {
   const r = await db().getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM messages');
   return r?.n ?? 0;
 }
+
+// ---------- tabs and groups (v2) ----------
+
+const BASE_TABS: Array<{ tab: BaseTab; label: string }> = [
+  { tab: 'personal', label: 'Personal' },
+  { tab: 'transactions', label: 'Transactions' },
+  { tab: 'updates', label: 'Updates' },
+  { tab: 'promotions', label: 'Promotions' },
+];
+const MESSAGE_TYPES: ReadonlySet<string> = new Set([
+  'personal', 'unknown', 'otp', 'transaction', 'reminder', 'delivery', 'promotional', 'spam', 'service',
+]);
+
+function cleanList(xs: unknown, max: number): string[] {
+  if (!Array.isArray(xs)) return [];
+  const out = xs.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter((x) => x.length > 0 && x.length <= 80);
+  return [...new Set(out)].slice(0, max);
+}
+
+function cleanRules(r: GroupRules | undefined): GroupRules {
+  return {
+    senders: cleanList(r?.senders, 50),
+    keywords: cleanList(r?.keywords, 50),
+    types: cleanList(r?.types, 9).filter((t) => MESSAGE_TYPES.has(t)) as MessageType[],
+  };
+}
+
+/** WHERE clause (over the THREAD_SELECT columns, alias x) for "any rule matches"; null when there are no rules. */
+function groupWhere(rules: GroupRules): { sql: string; args: string[] } | null {
+  const parts: string[] = [];
+  const args: string[] = [];
+  for (const s of rules.senders ?? []) {
+    const { key, isPhone } = threadKeyFor(s);
+    if (isPhone) {
+      parts.push('x.key IN (?, ?)');
+      args.push(key, DEMO_PREFIX + key);
+    } else {
+      parts.push(`(x.key LIKE ? ESCAPE '\\' OR LOWER(x.name) LIKE LOWER(?) ESCAPE '\\')`);
+      args.push(likeArg(key), likeArg(s));
+    }
+  }
+  for (const k of rules.keywords ?? []) {
+    parts.push(`EXISTS (SELECT 1 FROM messages m WHERE m.thread_key = x.key AND m.body LIKE ? ESCAPE '\\')`);
+    args.push(likeArg(k));
+  }
+  const types = rules.types ?? [];
+  if (types.length) {
+    parts.push(`EXISTS (SELECT 1 FROM messages m WHERE m.thread_key = x.key AND m.type IN (${placeholders(types.length)}))`);
+    args.push(...types);
+  }
+  return parts.length ? { sql: parts.join(' OR '), args } : null;
+}
+
+export async function listGroups(): Promise<MessageGroup[]> {
+  const rows = await db().getAllAsync<{ id: string; name: string; icon: string; color: string; rules: string; ord: number }>(
+    'SELECT * FROM message_groups ORDER BY ord, name',
+  );
+  return rows.map((r) => {
+    let rules: GroupRules = {};
+    try {
+      rules = cleanRules(JSON.parse(r.rules) as GroupRules);
+    } catch {
+      rules = cleanRules(undefined);
+    }
+    return { id: r.id, name: r.name, icon: r.icon, color: r.color, rules, order: r.ord };
+  });
+}
+
+export async function saveGroup(g: Omit<MessageGroup, 'id'> & { id?: string }): Promise<string> {
+  const name = (g.name ?? '').trim();
+  if (!name) throw new Error('Group name is required');
+  if (name.length > 40) throw new Error('Group name is too long');
+  const id = g.id && /^[a-z0-9]{4,40}$/i.test(g.id) ? g.id : `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  await write(
+    (d) =>
+      d.runAsync(
+        `INSERT INTO message_groups (id, name, icon, color, rules, ord) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon, color = excluded.color,
+           rules = excluded.rules, ord = excluded.ord`,
+        id,
+        name,
+        (g.icon ?? '').trim() || 'folder-outline',
+        (g.color ?? '').trim() || '#64748B',
+        JSON.stringify(cleanRules(g.rules)),
+        Number.isFinite(g.order) ? Math.round(g.order) : 0,
+      ),
+    { transaction: false },
+  );
+  emit('settings', 'messages');
+  return id;
+}
+
+export async function deleteGroup(id: string): Promise<void> {
+  await write((d) => d.runAsync('DELETE FROM message_groups WHERE id = ?', id), { transaction: false });
+  emit('settings', 'messages');
+}
+
+/** Threads of a tab, newest first. Groups show matching threads from every tab except blocked ones. */
+export async function listThreadsForTab(tab: InboxTab, opts: { unreadOnly?: boolean } = {}): Promise<ThreadRow[]> {
+  const unread = opts.unreadOnly ? 'AND x.unread > 0' : '';
+  if (tab.startsWith('group:')) {
+    const g = (await listGroups()).find((x) => x.id === tab.slice('group:'.length));
+    const w = g ? groupWhere(g.rules) : null;
+    if (!w) return [];
+    return db().getAllAsync<ThreadRow>(
+      `SELECT * FROM (${THREAD_SELECT}) x WHERE x.blocked = 0 AND (${w.sql}) ${unread} ORDER BY x.last_date DESC`,
+      ...w.args,
+    );
+  }
+  return db().getAllAsync<ThreadRow>(`SELECT * FROM (${THREAD_SELECT}) x WHERE x.tab = ? ${unread} ORDER BY x.last_date DESC`, tab);
+}
+
+/**
+ * Tab bar: Personal, Transactions, Updates, Promotions, then the user's groups. `unread` counts threads with
+ * unread messages. Spam is not a tab (it is reached from the menu): use listThreadsForTab('spam') and
+ * spamUnreadCount().
+ */
+export async function listTabs(): Promise<Array<{ tab: InboxTab; label: string; unread: number }>> {
+  const counts = await db().getAllAsync<{ tab: string; n: number }>(
+    `SELECT x.tab, SUM(CASE WHEN x.unread > 0 THEN 1 ELSE 0 END) AS n FROM (${THREAD_SELECT}) x GROUP BY x.tab`,
+  );
+  const by = new Map(counts.map((c) => [c.tab, c.n ?? 0]));
+  const out: Array<{ tab: InboxTab; label: string; unread: number }> = BASE_TABS.map((t) => ({ ...t, unread: by.get(t.tab) ?? 0 }));
+  for (const g of await listGroups()) {
+    const w = groupWhere(g.rules);
+    let n = 0;
+    if (w) {
+      const r = await db().getFirstAsync<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM (${THREAD_SELECT}) x WHERE x.blocked = 0 AND x.unread > 0 AND (${w.sql})`,
+        ...w.args,
+      );
+      n = r?.n ?? 0;
+    }
+    out.push({ tab: `group:${g.id}`, label: g.name, unread: n });
+  }
+  return out;
+}
+
+export async function spamUnreadCount(): Promise<number> {
+  const r = await db().getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM (${THREAD_SELECT}) x WHERE x.tab = 'spam' AND x.unread > 0`);
+  return r?.n ?? 0;
+}
+
+// ---------- balances and card links (v2) ----------
+
+export interface AccountBalance {
+  accountKey: string;
+  /** bank / wallet: balance; credit card: available limit (same as availableLimitPaise). null = no anchor */
+  balancePaise: number | null;
+  source: 'bank' | 'user' | null;
+  anchorAt: number | null;
+  estimated: boolean;
+  /** the balance is the last stated/entered one and too old to estimate from; ask the user to update it */
+  stale: boolean;
+  availableLimitPaise?: number | null;
+  outstandingPaise?: number | null;
+  spentThisMonthPaise: number;
+  /** extra (v2): account kind, the bank a linked debit card belongs to, latest card statement due */
+  kind: AccountKind;
+  linkedTo: string | null;
+  statementDuePaise?: number | null;
+  statementDueAt?: number | null;
+}
+
+/**
+ * One balance per listed account (docs/V2.md "Balance logic"). A debit card linked to a bank account has
+ * no balance of its own (balancePaise null, linkedTo set): its transactions count for the bank account.
+ */
+export async function accountBalances(now = Date.now()): Promise<AccountBalance[]> {
+  const accounts = await listAccounts();
+  const txRows = await db().getAllAsync<TxnRow>(
+    `SELECT v.* FROM v_txns v WHERE v.acct IS NOT NULL AND v.source <> 'manual'`,
+  );
+  const stated = await db().getAllAsync<{ account_key: string; kind: 'balance' | 'limit'; paise: number; at: number }>(
+    'SELECT account_key, kind, paise, at FROM stated_balances WHERE account_key IS NOT NULL',
+  );
+  const users = await db().getAllAsync<{ key: string; user_balance_paise: number | null; user_balance_at: number | null }>(
+    'SELECT key, user_balance_paise, user_balance_at FROM account_state WHERE user_balance_paise IS NOT NULL',
+  );
+  const resolved = new Map(
+    (await db().getAllAsync<{ key: string; resolved_key: string | null }>('SELECT key, resolved_key FROM accounts')).map((r) => [r.key, r.resolved_key]),
+  );
+  const dues = await db().getAllAsync<{ account_key: string; amount_paise: number; due_at: number | null }>(
+    `SELECT account_key, amount_paise, due_at FROM reminders
+     WHERE kind = 'card_bill' AND account_key IS NOT NULL AND amount_paise IS NOT NULL ORDER BY created_at DESC`,
+  );
+  const month = monthRange(now);
+  const txByAcct = new Map<string, TxnRow[]>();
+  for (const t of txRows) {
+    const list = txByAcct.get(t.acct!) ?? [];
+    list.push(t);
+    txByAcct.set(t.acct!, list);
+  }
+  const statedBy = new Map<string, typeof stated>();
+  for (const s of stated) statedBy.set(s.account_key, [...(statedBy.get(s.account_key) ?? []), s]);
+  const userBy = new Map(users.map((u) => [u.key, { paise: u.user_balance_paise!, at: u.user_balance_at ?? 0 }]));
+  const dueBy = new Map<string, { paise: number; at: number | null }>();
+  for (const r of dues) {
+    const k = resolved.get(r.account_key) ?? r.account_key;
+    if (!dueBy.has(k)) dueBy.set(k, { paise: r.amount_paise, at: r.due_at });
+  }
+
+  return accounts.map((a) => {
+    const linkedCard = a.isDebitCard && a.linkedTo != null;
+    const group = linkedCard ? [a.key] : [a.key, ...a.linkedCards];
+    const txns = group.flatMap((k) => txByAcct.get(k) ?? []).map((t) => {
+      const l = toLedger(t);
+      return {
+        id: t.id,
+        direction: t.direction,
+        amountPaise: t.amount_paise,
+        occurredAt: t.occurred_at,
+        counts: t.excluded !== 1 && t.duplicate_of == null,
+        spend: isSpend(l),
+        balancePaise: t.balance_paise,
+        availableLimitPaise: t.avail_limit_paise,
+      };
+    });
+    const isCard = a.kind === 'credit_card';
+    const r = computeBalance({
+      isCard,
+      txns,
+      stated: linkedCard ? [] : group.flatMap((k) => statedBy.get(k) ?? []),
+      user: linkedCard ? null : userBy.get(a.key) ?? null,
+      totalLimitPaise: a.total_limit_paise,
+      month,
+    });
+    const due = isCard ? dueBy.get(a.key) : undefined;
+    const out: AccountBalance = {
+      accountKey: a.key,
+      balancePaise: linkedCard ? null : r.balancePaise,
+      source: linkedCard ? null : r.source,
+      anchorAt: linkedCard ? null : r.anchorAt,
+      estimated: linkedCard ? false : r.estimated,
+      stale: linkedCard ? false : r.stale,
+      spentThisMonthPaise: r.spentThisMonthPaise,
+      kind: a.kind,
+      linkedTo: a.linkedTo,
+    };
+    if (isCard) {
+      out.availableLimitPaise = r.availableLimitPaise;
+      out.outstandingPaise = r.outstandingPaise;
+      out.statementDuePaise = due?.paise ?? null;
+      out.statementDueAt = due?.at ?? null;
+    }
+    return out;
+  });
+}
+
+async function requireAccount(key: string): Promise<AccountRow> {
+  const a = (await listAccounts()).find((x) => x.key === key);
+  if (!a) throw new Error('Unknown account');
+  return a;
+}
+
+/** "Set current balance" (for a credit card: its available limit) as of `at`. Used when the bank stated none. */
+export async function setUserBalance(accountKey: string, balancePaise: number, at = Date.now()): Promise<void> {
+  if (!Number.isInteger(balancePaise)) throw new Error('Balance must be a whole number of paise');
+  await requireAccount(accountKey);
+  await write(
+    (d) =>
+      d.runAsync(
+        `INSERT INTO account_state (key, user_balance_paise, user_balance_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET user_balance_paise = excluded.user_balance_paise, user_balance_at = excluded.user_balance_at`,
+        accountKey,
+        balancePaise,
+        at,
+      ),
+    { transaction: false },
+  );
+  emit('money');
+}
+
+export async function clearUserBalance(accountKey: string): Promise<void> {
+  await write(
+    (d) => d.runAsync('UPDATE account_state SET user_balance_paise = NULL, user_balance_at = NULL WHERE key = ?', accountKey),
+    { transaction: false },
+  );
+  emit('money');
+}
+
+/** Links a debit card to a bank account of the same issuer, or unlinks it (null). Overrides the auto-link. */
+export async function linkCard(cardKey: string, bankAccountKey: string | null): Promise<void> {
+  const accounts = await listAccounts();
+  const card = accounts.find((a) => a.key === cardKey);
+  if (!card || !card.isDebitCard) throw new Error('Only a debit card can be linked');
+  if (bankAccountKey !== null) {
+    const bank = accounts.find((a) => a.key === bankAccountKey);
+    if (!bank || keyKind(bank.key) !== 'bank') throw new Error('Link a debit card to a bank account');
+    if (bank.issuer_id !== card.issuer_id || bank.source !== card.source) throw new Error('The card and the account must be from the same bank');
+  }
+  await write(
+    (d) =>
+      d.runAsync(
+        `INSERT INTO account_state (key, link_set, linked_to) VALUES (?, 1, ?)
+         ON CONFLICT(key) DO UPDATE SET link_set = 1, linked_to = excluded.linked_to`,
+        cardKey,
+        bankAccountKey,
+      ),
+    { transaction: false },
+  );
+  emit('money');
+}
+
+// ---------- learned account mappings (v2) ----------
+
+const HINT_KIND_LABEL: Record<string, string> = {
+  bank: 'account', account: 'account', credit_card: 'credit card', debit_card: 'debit card', card: 'card', wallet: 'wallet',
+};
+
+export async function listAccountRules(): Promise<Array<{ id: string; description: string; accountKey: string }>> {
+  const rows = await db().getAllAsync<{ id: string; source: string; issuer_id: string; kind: string; last: string; account_key: string }>(
+    'SELECT * FROM account_rules ORDER BY created_at DESC',
+  );
+  return rows.map((r) => {
+    const who = r.issuer_id.startsWith('hdr:') ? `Sender ${r.issuer_id.slice(4)}` : ISSUER_BY_ID[r.issuer_id]?.name ?? r.issuer_id;
+    const what = HINT_KIND_LABEL[r.kind] ?? r.kind;
+    const digits = r.last ? ` ending ${r.last}` : ' (no number)';
+    return { id: r.id, description: `${who} ${what}${digits}${r.source === 'demo' ? ' · demo' : ''}`, accountKey: r.account_key };
+  });
+}
+
+/** Forgets a mapping; the transactions it placed go back to Unassigned unless another rule applies. */
+export async function removeAccountRule(id: string): Promise<void> {
+  await write(async (d) => {
+    await d.runAsync('DELETE FROM account_rules WHERE id = ?', id);
+    await resolveAccountsTx(d);
+  });
+  emit('money', 'messages');
+}
+
+export { buildParserReport } from './report';

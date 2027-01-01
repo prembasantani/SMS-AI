@@ -1,7 +1,62 @@
 # Classifier accuracy
 
 Regenerate: `npx tsx tools/generate-sms.ts && npx tsx tools/featurize.ts && python3 tools/train.py`,
-then `npx tsx tools/eval-cli.ts` (corpus) and `npx tsx tools/eval-cli.ts --heldout` (held-out).
+then `npx tsx tools/eval-cli.ts` (corpus) and `npx tsx tools/eval-cli.ts --heldout` (held-out). Add
+`--no-templates` to measure the generic extractor alone. Prefix node commands with
+`NODE_OPTIONS=--max-old-space-size=1024`.
+
+## v2: issuer templates (measured 2027-01)
+
+v2 adds per-issuer templates (`src/core/templates.ts`) that run before the generic extractor. The data in
+`data/` is unchanged (templates do not change labels; `npx tsx tools/generate-sms.ts --check` passes).
+
+| Set | Generic only (`--no-templates`) | Templates + generic | Parsed by a template |
+|---|---|---|---|
+| Corpus, money fields (878 txns) | 100.0% | 100.0% | 805 / 878 |
+| Held-out B, money fields (1060 txns) | 100.0% | 100.0% | 940 / 1060 |
+| New issuer set, `tests/issuers.test.ts` (76) | 70 / 76 | 76 / 76 | 76 / 76 |
+| Owner samples, `data/owner-samples/` (5) | 4 / 5 parse to an account | 5 / 5 after the final pass | 5 / 5 |
+
+How to read it:
+- **The held-out number is not a test of the templates.** The templates were written after reading the
+  generator's group-B formats, so on held-out B they show consistency with those formats only. The
+  generic-only column is the honest held-out figure for the fallback path, and it is unchanged from v1.
+- **New issuer set.** 76 hand-written phrasing variants for 24 issuers, not copied from the generator, written
+  before the templates. First run against the unchanged v1 parser: **69/76 (90.8%)**. The failures were an
+  SBI debit-card ATM alert, an HDFC "Thank you for using your Credit Card" alert, an ICICI card limit written
+  as "Available Credit Limit on your card is", two multi-line Axis alerts starting "Debit"/"Credit", a BoB
+  mask written "...8812", and the owner's RBL "XXXX4723 RBL Bank credit card" (read as a bank account).
+  After the generic fix (kind words after the number) it is 70/76. The templates were then written with
+  these cases in view, so 76/76 is not an independent figure either. Expect the first run on formats
+  nobody has seen to be near the v1 figure (85-90%); the parser report exists to collect those formats.
+- **Owner samples** are real messages. On the tree before v2, 4 of 5 resolved to no account. Now all 5
+  parse; two of them need the final resolution pass (ICICI "XX417" joins the account ending 6417; the SBI
+  Card payment without digits joins the only SBI card).
+- Templates also set `parsedBy` and `confidence`. On the corpus import: 826 messages parsed by a template
+  with high confidence, 769 generic medium, 24 generic low (unknown type), 1 template low (the digit-less
+  SBI Card payment, which the final pass then attaches).
+
+## v2: account identity and the final pass
+
+Accounts are resolved after parsing (`src/core/identity.ts`, run in the database by
+`src/db/identity.ts`): a 3-digit mask joins the one 4-digit account of the same issuer and kind that ends
+with it; two candidates make it ambiguous; different digits are always different accounts. Then each
+transaction without an account is attached when the learned mappings, or exactly one account of its issuer
+and kind (partial digits: one account ending with them), allow it (`accountMatch` 'suffix' /
+'only-candidate'). The rest are **Unassigned**; there is no Needs review section any more.
+
+On the corpus and held-out sets no transaction is left without an account, before or after the pass
+(`eval-cli` prints both counts).
+
+## v2: balances
+
+`accountBalances()` estimates from the latest stated balance. On the synthetic corpus the estimate equals
+the generator's final balance wherever the bank stated the balance in its latest alert. Where later alerts
+state none, the estimate can drift from the generator's truth, because the generator adds unseen top-ups to
+keep its simulated balance positive (for example ICICI ••902, whose alerts rarely state a balance, ends
+negative). Real inboxes will drift the same way when money moves without an SMS; the UI marks these as
+`estimated`.
+
 
 ## Data
 
@@ -65,7 +120,7 @@ the card digits as the amount), an Amex "A charge of" alert, an "own A/c" destin
 account, and an SBI Card "has been reversed" alert read as a debit. All 44 pass after the fixes. Expect a
 similar first-run rate (about 85-90%) on wording that nobody has seen yet.
 
-## Needs review
+## Needs review (v1; in v2 these are "Unassigned" unless the final pass attaches them)
 
 Debit-card alerts from a recognised bank go to their own bank-kind account, keyed
 `<issuer>:debit_card:<last>`, so they never merge with a bank account that has the same digits. The registry

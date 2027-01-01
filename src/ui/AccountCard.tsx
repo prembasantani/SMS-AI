@@ -1,11 +1,13 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { isDebitCardKey } from '../core/accounts';
 import type { AccountRow } from '../db/repo';
-import { Ionicons } from './components';
-import { formatPaise, masked, stamp } from './format';
-import { colorFor } from './theme';
+import { Button, Ionicons, useCardStyle } from './components';
+import type { AccountBalance, AccountRowV2 } from './data';
+import { dayMonth, formatPaise, masked, stamp } from './format';
+import { PressableScale } from './motion';
+import { brandColor, colorFor, useTheme } from './theme';
 
 export function kindLabel(kind: string, key?: string): string {
   if (key && isDebitCardKey(key)) return 'Debit card';
@@ -17,67 +19,200 @@ export function debitCardTitle(a: Pick<AccountRow, 'key' | 'issuer_name' | 'last
   return isDebitCardKey(a.key) ? `${a.issuer_name} Debit Card ••${a.last}` : null;
 }
 
-/** Coloured statement card: masked number and issuer on the left, last stated balance on the right. */
-export function AccountCard({ a, spentPaise, onPress }: { a: AccountRow; spentPaise?: number; onPress?: () => void }) {
-  const bg = colorFor(a.issuer_id || a.key);
-  const isCard = a.kind === 'credit_card';
-  const amount = isCard ? a.avail_limit_paise : a.balance_paise;
-  const at = isCard ? a.limit_at : a.balance_at;
-  const debitTitle = debitCardTitle(a);
-  const title = debitTitle ?? (a.last ? masked(a.last) : a.issuer_name);
-  const label = `${a.issuer_name} ${kindLabel(a.kind, a.key)} ${a.last ? `ending ${a.last}` : ''}. ${
-    amount != null ? `${isCard ? 'Available limit' : 'Balance'} ${formatPaise(amount)} as of ${stamp(at!)}` : 'Balance not stated yet'
-  }`;
-  const content = (
-    <>
-      <View style={styles.logo}>
-        <Text style={[styles.logoText, { color: bg }]}>{a.issuer_name.slice(0, 1).toUpperCase()}</Text>
-      </View>
-      <View style={{ flex: 1, marginLeft: 12 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          {isCard || debitTitle ? <Ionicons name="card-outline" size={16} color="#fff" style={{ marginRight: 4 }} /> : a.kind === 'wallet' ? <Ionicons name="wallet-outline" size={16} color="#fff" style={{ marginRight: 4 }} /> : null}
-          <Text style={styles.title} numberOfLines={1}>{title}</Text>
-        </View>
-        <Text style={styles.sub} numberOfLines={1}>
-          {debitTitle ? 'Debit card' : a.last ? a.issuer_name : kindLabel(a.kind)}
-        </Text>
-      </View>
-      <View style={{ alignItems: 'flex-end' }}>
-        {amount != null ? (
-          <>
-            <Text style={styles.amount}>
-              {isCard ? <Text style={styles.prefix}>Avl </Text> : null}
-              {formatPaise(amount)}
-            </Text>
-            <Text style={styles.sub}>{stamp(at!)}</Text>
-          </>
-        ) : (
-          <Text style={styles.sub}>Balance not stated</Text>
-        )}
-        {spentPaise ? <Text style={styles.sub}>Spent {formatPaise(spentPaise, { decimals: false })} this month</Text> : null}
-      </View>
-    </>
-  );
-  if (!onPress) return <View style={[styles.card, { backgroundColor: bg }]}>{content}</View>;
+export function accountTint(a: Pick<AccountRow, 'issuer_id' | 'issuer_name' | 'key'>): string {
+  return brandColor(a.issuer_name) ?? colorFor(a.issuer_id || a.key);
+}
+
+/** "as per bank SMS · 30 Dec", "≈ estimated since 30 Dec", "set by you · 2 Jan". */
+export function balanceSource(b: AccountBalance | undefined): string | null {
+  if (!b || b.balancePaise == null) return null;
+  const at = b.anchorAt != null ? dayMonth(b.anchorAt) : null;
+  if (b.stale) return `last known${at ? ` · ${dayMonth(b.anchorAt!)}` : ''} · tap Update`;
+  if (b.estimated) return `≈ estimated${at ? ` from ${b.source === 'user' ? 'your entry' : 'bank SMS'} of ${at}` : ''}`;
+  if (b.source === 'user') return `set by you${at ? ` · ${at}` : ''}`;
+  return `as per bank SMS${at ? ` · ${at}` : ''}`;
+}
+
+function IssuerMark({ a, size = 42 }: { a: AccountRow; size?: number }) {
+  const { radii, fonts } = useTheme();
+  const tint = accountTint(a);
+  const icon = a.kind === 'credit_card' || isDebitCardKey(a.key) ? 'card' : a.kind === 'wallet' ? 'wallet' : null;
   return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      testID={`account-${a.key}`}
-      style={({ pressed }) => [styles.card, { backgroundColor: bg, opacity: pressed ? 0.9 : 1 }]}
-    >
-      {content}
-    </Pressable>
+    <View style={[styles.mark, { width: size, height: size, borderRadius: radii.avatar === 'circle' ? size / 2 : size * 0.3, backgroundColor: tint }]}>
+      <Text style={[fonts.heading, { color: '#fff', fontSize: size * 0.4, letterSpacing: 0 }]}>{a.issuer_name.slice(0, 1).toUpperCase()}</Text>
+      {icon ? (
+        <View style={styles.markBadge}>
+          <Ionicons name={icon} size={11} color={tint} />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
+/**
+ * Account card: issuer, masked number, the balance with where it comes from, or "Set balance" when there is
+ * no anchor. Credit cards show available and outstanding. Linked debit cards nest at the bottom.
+ */
+export function AccountCard({
+  a,
+  balance,
+  cards,
+  onPress,
+  onSetBalance,
+  onLink,
+}: {
+  a: AccountRowV2;
+  balance?: AccountBalance;
+  /** debit cards linked to this bank account */
+  cards?: AccountRowV2[];
+  onPress?: () => void;
+  onSetBalance?: () => void;
+  /** opens the link picker for a debit card (this one, or one of `cards`) */
+  onLink?: (card: AccountRowV2) => void;
+}) {
+  const { colors, fonts } = useTheme();
+  const cardStyle = useCardStyle();
+  const isCard = a.kind === 'credit_card';
+  const debit = isDebitCardKey(a.key);
+  const title = debit ? 'Debit card' : kindLabel(a.kind);
+  const spent = balance?.spentThisMonthPaise ?? 0;
+  const amount = isCard ? balance?.availableLimitPaise ?? a.avail_limit_paise : balance?.balancePaise ?? null;
+  const source = isCard
+    ? amount != null
+      ? `available · ${balance?.estimated ? '≈ estimated' : 'as per bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
+      : null
+    : balanceSource(balance);
+  const label = [
+    `${a.issuer_name} ${kindLabel(a.kind, a.key)}${a.last ? ` ending ${a.last}` : ''}.`,
+    amount != null ? `${isCard ? 'Available limit' : 'Balance'} ${formatPaise(amount)}, ${source}.` : 'No balance yet.',
+    isCard && balance?.outstandingPaise != null ? `Outstanding ${formatPaise(balance.outstandingPaise)}.` : '',
+    spent ? `Spent ${formatPaise(spent)} this month.` : '',
+  ].join(' ');
+
+  const body = (
+    <>
+      <View style={styles.top}>
+        <IssuerMark a={a} />
+        <View style={{ flex: 1, marginLeft: 12 }}>
+          <Text style={[fonts.heading, { color: colors.text, fontSize: 16, letterSpacing: 0 }]} numberOfLines={1}>
+            {a.issuer_name}
+          </Text>
+          <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
+            {title}
+            {a.last ? <Text style={[fonts.mono, { color: colors.textMuted, fontSize: 12 }]}>{`  ••${a.last}`}</Text> : null}
+          </Text>
+        </View>
+        {amount != null ? (
+          <View style={{ alignItems: 'flex-end', marginLeft: 8 }}>
+            <Text style={[fonts.display, { color: colors.text, fontSize: 19 }]} testID={`balance-${a.key}`}>
+              {balance?.estimated ? '≈ ' : ''}
+              {formatPaise(amount)}
+            </Text>
+            <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 2 }}>{source}</Text>
+          </View>
+        ) : null}
+      </View>
+
+      {isCard && balance?.outstandingPaise != null ? (
+        <View style={[styles.line, { borderTopColor: colors.border }]}>
+          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>Outstanding</Text>
+          <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{formatPaise(balance.outstandingPaise)}</Text>
+        </View>
+      ) : null}
+
+      {isCard && balance?.statementDuePaise != null ? (
+        <View style={[styles.line, { borderTopColor: colors.border }]}>
+          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>Statement due{balance.statementDueAt != null ? ` · ${dayMonth(balance.statementDueAt)}` : ''}</Text>
+          <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{formatPaise(balance.statementDuePaise)}</Text>
+        </View>
+      ) : null}
+
+      {amount == null && isCard && onSetBalance ? (
+        <View style={[styles.line, { borderTopColor: colors.border }]}>
+          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>
+            Spent <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(spent, { decimals: false })}</Text> this month
+          </Text>
+          <Button title="Set available" variant="tonal" icon="create-outline" compact onPress={onSetBalance} testID={`set-balance-${a.key}`} />
+        </View>
+      ) : null}
+
+      {amount == null && !isCard ? (
+        <View style={[styles.line, { borderTopColor: colors.border }]}>
+          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>
+            Spent <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(spent, { decimals: false })}</Text> this month
+          </Text>
+          {onSetBalance ? <Button title="Set balance" variant="tonal" icon="create-outline" compact onPress={onSetBalance} testID={`set-balance-${a.key}`} /> : null}
+        </View>
+      ) : !isCard && balance?.stale && onSetBalance ? (
+        <View style={[styles.line, { borderTopColor: colors.border }]}>
+          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>
+            Some alerts are missing, so the balance can't be worked out
+            {spent ? (
+              <Text>
+                {' · spent '}
+                <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(spent, { decimals: false })}</Text> this month
+              </Text>
+            ) : null}
+          </Text>
+          <Button title="Update" variant="tonal" icon="create-outline" compact onPress={onSetBalance} testID={`update-balance-${a.key}`} />
+        </View>
+      ) : spent ? (
+        <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 8 }}>Spent {formatPaise(spent, { decimals: false })} this month</Text>
+      ) : null}
+
+      {debit && !a.linkedTo && onLink ? (
+        <View style={[styles.line, { borderTopColor: colors.border }]}>
+          <Ionicons name="link-outline" size={16} color={colors.textMuted} />
+          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1, marginLeft: 6 }}>Not linked to a bank account</Text>
+          <Button title="Link" variant="tonal" compact onPress={() => onLink(a)} testID={`link-${a.key}`} />
+        </View>
+      ) : null}
+
+      {cards?.map((c) => (
+        <View key={c.key} style={[styles.line, { borderTopColor: colors.border }]} testID={`linked-${c.key}`}>
+          <Ionicons name="card-outline" size={18} color={colors.textMuted} />
+          <View style={{ flex: 1, marginLeft: 8 }}>
+            <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
+              Debit card <Text style={fonts.mono}>{`••${c.last}`}</Text>
+            </Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12 }}>{c.linkAuto ? 'Linked automatically' : 'Linked by you'}</Text>
+          </View>
+          {onLink ? <Button title="Change" variant="text" compact onPress={() => onLink(c)} testID={`change-link-${c.key}`} /> : null}
+        </View>
+      ))}
+    </>
+  );
+
+  // the brand stripe keeps a bank recognisable at a glance
+  const stripe = <View style={[styles.stripe, { backgroundColor: accountTint(a) }]} />;
+  if (!onPress) {
+    return (
+      <View style={[styles.card, cardStyle]}>
+        {stripe}
+        {body}
+      </View>
+    );
+  }
+  return (
+    <PressableScale onPress={onPress} accessibilityRole="button" accessibilityLabel={label} testID={`account-${a.key}`} style={[styles.card, cardStyle]}>
+      {stripe}
+      {body}
+    </PressableScale>
+  );
+}
+
+/** Account name for lists and pickers: "HDFC Bank ••1234", "HDFC Bank Debit Card ••5678". */
+export function accountName(a: Pick<AccountRow, 'key' | 'issuer_name' | 'last'>): string {
+  return debitCardTitle(a) ?? `${a.issuer_name}${a.last ? ` ${masked(a.last)}` : ''}`;
+}
+
+export { stamp };
+
 const styles = StyleSheet.create({
-  card: { flexDirection: 'row', alignItems: 'center', borderRadius: 6, paddingHorizontal: 14, paddingVertical: 14, marginHorizontal: 12, marginBottom: 10, minHeight: 72 },
-  logo: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  logoText: { fontWeight: '800', fontSize: 16 },
-  title: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  sub: { color: 'rgba(255,255,255,0.85)', fontSize: 12, marginTop: 2 },
-  amount: { color: '#fff', fontWeight: '700', fontSize: 17 },
-  prefix: { fontWeight: '400', fontSize: 13 },
+  card: { marginHorizontal: 12, marginBottom: 10, paddingHorizontal: 14, paddingVertical: 14, overflow: 'hidden' },
+  stripe: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 4 },
+  top: { flexDirection: 'row', alignItems: 'center' },
+  mark: { alignItems: 'center', justifyContent: 'center' },
+  markBadge: { position: 'absolute', right: -3, bottom: -3, width: 18, height: 18, borderRadius: 9, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  line: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, marginTop: 12, paddingTop: 10, minHeight: 44 },
 });

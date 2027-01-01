@@ -1,25 +1,61 @@
 import * as Clipboard from 'expo-clipboard';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Animated, FlatList, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHeaderHeight } from '@react-navigation/elements';
+import Svg, { Path } from 'react-native-svg';
 
 import { useLive } from '../../db/events';
 import { native, smsAvailable, type SimInfo } from '../../db/native';
 import { deleteMessages, deleteThread, getThread, listMessages, markThreadRead, setBlocked, type MessageRow } from '../../db/repo';
 import { syncNow } from '../../db/sync';
-import { categoryOf, Chip, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow } from '../components';
+import { Avatar, categoryOf, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow } from '../components';
+import { isMine } from '../data';
 import { confirm, errorText, info, toast } from '../dialogs';
 import { dayHeader, formatPaise, isSameDay, splitOtp, time12 } from '../format';
+import { PressableScale, useSpringValue } from '../motion';
 import type { RootProps } from '../navTypes';
 import { useTheme } from '../theme';
 import { TxnSheet } from '../TxnSheet';
 
 const PAGE = 100;
 
+type Pos = { mine: boolean; first: boolean; last: boolean; day: boolean };
+
+/** Where a message sits in its run: first/last of a group of the same side on the same day. */
+function positionOf(list: MessageRow[], i: number): Pos {
+  const m = list[i];
+  const older = list[i + 1];
+  const newer = list[i - 1];
+  const mine = isMine(m);
+  const day = !older || !isSameDay(older.date, m.date);
+  const first = day || !older || isMine(older) !== mine;
+  const last = !newer || !isSameDay(newer.date, m.date) || isMine(newer) !== mine;
+  return { mine, first, last, day };
+}
+
+function ThreadTitle({ name, seed, isPhone, address }: { name: string; seed: string; isPhone: boolean; address: string }) {
+  const { colors, fonts } = useTheme();
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', maxWidth: 260 }} accessible accessibilityRole="header" accessibilityLabel={name}>
+      <Avatar name={name} seed={seed} isPhone={isPhone} size={34} />
+      <View style={{ marginLeft: 10, flexShrink: 1 }}>
+        <Text style={[fonts.heading, { color: colors.onHeader, fontSize: 17, letterSpacing: 0 }]} numberOfLines={1}>
+          {name}
+        </Text>
+        {address && address !== name ? (
+          <Text style={{ color: colors.textMuted, fontSize: 12 }} numberOfLines={1}>
+            {address}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const { key } = route.params;
-  const { colors } = useTheme();
+  const { colors, deco } = useTheme();
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
   const [limit, setLimit] = useState(PAGE);
@@ -39,15 +75,15 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const isPhone = thread ? thread.is_phone === 1 : /^\+?[\d\s()-]{7,}$/.test(address);
   const isDemo = key.startsWith('demo:');
   const canSend = smsAvailable() && isPhone && !isDemo;
+  const Ornament = deco.Ornament;
 
   useLayoutEffect(() => {
     navigation.setOptions({
       title: name,
-      headerRight: () => (
-        <IconButton icon="ellipsis-vertical" label="Conversation options" onPress={() => setMenuOpen(true)} testID="thread-menu" />
-      ),
+      headerTitle: () => <ThreadTitle name={name} seed={key} isPhone={isPhone} address={address} />,
+      headerRight: () => <IconButton icon="ellipsis-vertical" label="Conversation options" onPress={() => setMenuOpen(true)} testID="thread-menu" />,
     });
-  }, [navigation, name]);
+  }, [navigation, name, key, isPhone, address]);
 
   useEffect(() => {
     if (thread && thread.unread > 0) void markThreadRead(key);
@@ -82,33 +118,37 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
     toast(`${what} copied`);
   }, []);
 
+  const onLongPress = useCallback((m: MessageRow) => setSelected(m), []);
+  const onCopyOtp = useCallback((otp: string) => void copy(otp, `OTP ${otp}`), [copy]);
+  const onOpenTxn = useCallback((id: string) => setTxnId(id), []);
+
   const renderItem = useCallback(
     ({ item, index }: { item: MessageRow; index: number }) => {
-      const older = messages?.[index + 1];
-      const showDay = !older || !isSameDay(older.date, item.date);
+      const pos = positionOf(messages ?? [], index);
       return (
         <View>
-          {showDay ? (
-            <Text style={[styles.day, { color: colors.textMuted }]} accessibilityRole="header">
-              {dayHeader(item.date)}
-            </Text>
+          {pos.day ? (
+            <View style={styles.dayWrap} accessibilityRole="header">
+              <View style={[styles.dayPill, { backgroundColor: colors.surfaceAlt }]}>
+                {Ornament ? <Ornament color={colors.textMuted} size={11} /> : null}
+                <Text style={[styles.day, { color: colors.textMuted, marginLeft: Ornament ? 5 : 0 }]}>{dayHeader(item.date)}</Text>
+              </View>
+            </View>
           ) : null}
-          <Bubble
-            m={item}
-            onLongPress={() => setSelected(item)}
-            onCopyOtp={(otp) => void copy(otp, `OTP ${otp}`)}
-            onOpenTxn={() => item.txn_id && setTxnId(item.txn_id)}
-          />
+          <Bubble m={item} pos={pos} onLongPress={onLongPress} onCopyOtp={onCopyOtp} onOpenTxn={onOpenTxn} />
         </View>
       );
     },
-    [messages, colors, copy],
+    [messages, colors, Ornament, onLongPress, onCopyOtp, onOpenTxn],
   );
 
   const simLabel = useMemo(() => {
     const s = sims.find((x) => x.subId === subId);
     return s ? s.label || `SIM ${s.slot + 1}` : 'SIM';
   }, [sims, subId]);
+
+  const hasText = text.trim().length > 0;
+  const sendScale = useSpringValue(hasText ? 1 : 0.82, { damping: 14, stiffness: 300 });
 
   return (
     <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-thread">
@@ -124,54 +164,62 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
           if (messages && messages.length >= limit) setLimit((l) => l + PAGE);
         }}
         onEndReachedThreshold={0.5}
-        contentContainerStyle={{ paddingVertical: 12 }}
+        initialNumToRender={18}
+        contentContainerStyle={{ paddingVertical: 10 }}
         testID="message-list"
       />
-      <View style={[styles.composer, { backgroundColor: colors.surface, borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 8) }]}>
+      <View style={[styles.composer, { backgroundColor: colors.bg, paddingBottom: Math.max(insets.bottom, 8) }]}>
         {canSend ? (
           <>
-            {sims.length > 1 ? (
-              <Pressable
-                onPress={() => {
-                  const i = sims.findIndex((s) => s.subId === subId);
-                  setSubId(sims[(i + 1) % sims.length].subId);
-                }}
+            <View style={[styles.inputWrap, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              {sims.length > 1 ? (
+                <Pressable
+                  onPress={() => {
+                    const i = sims.findIndex((s) => s.subId === subId);
+                    setSubId(sims[(i + 1) % sims.length].subId);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Sending from ${simLabel}. Tap to switch SIM`}
+                  testID="sim-picker"
+                  style={[styles.sim, { backgroundColor: colors.primarySoft }]}
+                >
+                  <Ionicons name="cellular-outline" size={13} color={colors.primary} />
+                  <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '800', marginLeft: 4 }}>{simLabel}</Text>
+                </Pressable>
+              ) : null}
+              <TextInput
+                value={text}
+                onChangeText={setText}
+                placeholder="Message"
+                placeholderTextColor={colors.textMuted}
+                multiline
+                style={[styles.input, { color: colors.text }]}
+                accessibilityLabel="Message text"
+                testID="reply-input"
+              />
+            </View>
+            <Animated.View style={{ transform: [{ scale: sendScale }] }}>
+              <PressableScale
+                onPress={() => void send()}
+                disabled={!hasText || sending}
                 accessibilityRole="button"
-                accessibilityLabel={`Sending from ${simLabel}. Tap to switch SIM`}
-                testID="sim-picker"
-                style={[styles.sim, { borderColor: colors.primary }]}
+                accessibilityLabel="Send message"
+                accessibilityState={{ disabled: !hasText || sending }}
+                testID="reply-send"
+                scaleTo={0.88}
+                style={[styles.send, { backgroundColor: hasText ? colors.accent : colors.surfaceAlt }]}
               >
-                <Ionicons name="cellular-outline" size={14} color={colors.primary} />
-                <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700', marginLeft: 4 }}>{simLabel}</Text>
-              </Pressable>
-            ) : null}
-            <TextInput
-              value={text}
-              onChangeText={setText}
-              placeholder="Text message"
-              placeholderTextColor={colors.textMuted}
-              multiline
-              style={[styles.input, { color: colors.text, backgroundColor: colors.surfaceAlt }]}
-              accessibilityLabel="Message text"
-              testID="reply-input"
-            />
-            <IconButton
-              icon="send"
-              label="Send message"
-              color={colors.primary}
-              onPress={() => void send()}
-              disabled={!text.trim() || sending}
-              testID="reply-send"
-            />
+                <Ionicons name="send" size={20} color={hasText ? colors.onAccent : colors.textMuted} style={{ marginLeft: 3 }} />
+              </PressableScale>
+            </Animated.View>
           </>
         ) : (
-          <Text style={[styles.cannot, { color: colors.textMuted }]} testID="reply-unavailable">
-            {!smsAvailable()
-              ? 'Replying is available only in the Android app.'
-              : isDemo
-                ? 'This is sample data. Replies are off.'
-                : 'This sender does not accept replies.'}
-          </Text>
+          <View style={[styles.cannotWrap, { backgroundColor: colors.surfaceAlt }]}>
+            <Ionicons name="information-circle-outline" size={16} color={colors.textMuted} />
+            <Text style={[styles.cannot, { color: colors.textMuted }]} testID="reply-unavailable">
+              {!smsAvailable() ? 'Replying is available only in the Android app.' : isDemo ? 'This is sample data. Replies are off.' : 'This sender does not accept replies.'}
+            </Text>
+          </View>
         )}
       </View>
 
@@ -239,68 +287,132 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   );
 }
 
-function Bubble({ m, onLongPress, onCopyOtp, onOpenTxn }: { m: MessageRow; onLongPress: () => void; onCopyOtp: (otp: string) => void; onOpenTxn: () => void }) {
-  const { colors } = useTheme();
-  const out = m.box !== 'inbox';
+/** Tail drawn at the bottom corner of the last bubble in a group. */
+function Tail({ color, mine }: { color: string; mine: boolean }) {
+  return (
+    <Svg width={10} height={14} viewBox="0 0 10 14" style={[styles.tail, mine ? { right: -6 } : { left: -6 }]} pointerEvents="none">
+      <Path d={mine ? 'M0 0 C0 7 3 12 10 14 C5 14 1.5 13 0 11 Z' : 'M10 0 C10 7 7 12 0 14 C5 14 8.5 13 10 11 Z'} fill={color} />
+    </Svg>
+  );
+}
+
+const Bubble = memo(function Bubble({
+  m,
+  pos,
+  onLongPress,
+  onCopyOtp,
+  onOpenTxn,
+}: {
+  m: MessageRow;
+  pos: Pos;
+  onLongPress: (m: MessageRow) => void;
+  onCopyOtp: (otp: string) => void;
+  onOpenTxn: (id: string) => void;
+}) {
+  const { colors, radii, fonts } = useTheme();
+  const { mine, first, last } = pos;
   const otp = splitOtp(m.body, m.otp);
   const failed = m.box === 'failed';
+  const bg = mine ? colors.bubbleOut : colors.bubbleIn;
+  const fg = mine ? colors.onBubbleOut : colors.onBubbleIn;
+  const muted = mine ? colors.onBubbleOutMuted : colors.textMuted;
+  const hi = mine ? colors.onBubbleOut : colors.primary;
+  const r = radii.bubble;
+  const small = Math.min(6, r);
+  const timeLabel = `${time12(m.date)}${failed ? ' · Not sent' : m.box === 'outbox' ? ' · Sending' : ''}`;
+  const auto = !m.txn_acct_edited && (m.txn_match === 'suffix' || m.txn_match === 'only-candidate');
+  const corners = mine
+    ? { borderTopRightRadius: first ? r : small, borderBottomRightRadius: small, borderTopLeftRadius: r, borderBottomLeftRadius: r }
+    : { borderTopLeftRadius: first ? r : small, borderBottomLeftRadius: small, borderTopRightRadius: r, borderBottomRightRadius: r };
+  const chipBg = mine ? 'rgba(255,255,255,0.18)' : colors.surfaceAlt;
+
   return (
-    <View style={[styles.bubbleRow, { justifyContent: out ? 'flex-end' : 'flex-start' }]}>
+    <View style={[styles.bubbleRow, { justifyContent: mine ? 'flex-end' : 'flex-start', marginTop: first ? 12 : 4 }]}>
       <Pressable
-        onLongPress={onLongPress}
+        onLongPress={() => onLongPress(m)}
         delayLongPress={300}
         accessibilityRole="text"
-        accessibilityLabel={`${out ? 'Sent' : 'Received'} at ${time12(m.date)}: ${m.body}`}
+        accessibilityLabel={`${mine ? 'Sent' : 'Received'} at ${time12(m.date)}: ${m.body}`}
         accessibilityHint="Long press for copy and delete"
         testID={`message-${m.id}`}
-        style={[
-          styles.bubble,
-          out ? { backgroundColor: colors.bubbleOut, borderBottomRightRadius: 4 } : { backgroundColor: colors.bubbleIn, borderBottomLeftRadius: 4, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth },
-        ]}
+        style={[styles.bubble, corners, { backgroundColor: bg }, !mine && styles.inShadow, !mine && { shadowColor: colors.shadow }]}
       >
-        <Text style={{ color: colors.text, fontSize: 15, lineHeight: 21 }} selectable>
+        {last ? <Tail color={bg} mine={mine} /> : null}
+        <Text style={{ color: fg, fontSize: 15, lineHeight: 21 }} selectable>
           {otp ? (
             <>
               {otp.before}
-              <Text style={{ fontWeight: '800', color: colors.primary, letterSpacing: 1 }}>{otp.code}</Text>
+              <Text style={[fonts.mono, { color: hi, letterSpacing: 1 }]}>{otp.code}</Text>
               {otp.after}
             </>
           ) : (
             m.body
           )}
+          {/* reserves room for the time on the last line */}
+          <Text style={styles.timeSpacer}>{`   ${timeLabel}`}</Text>
         </Text>
-        {m.otp || m.txn_id ? (
+        {m.otp || (m.txn_id && m.txn_amount != null) ? (
           <View style={styles.bubbleChips}>
-            {m.otp ? <Chip label={`Copy ${m.otp}`} icon="copy-outline" onPress={() => onCopyOtp(m.otp!)} testID={`copy-otp-${m.id}`} accessibilityLabel={`Copy OTP ${m.otp}`} /> : null}
+            {m.otp ? (
+              <PressableScale
+                onPress={() => onCopyOtp(m.otp!)}
+                accessibilityRole="button"
+                accessibilityLabel={`Copy OTP ${m.otp}`}
+                testID={`copy-otp-${m.id}`}
+                style={[styles.chip, { backgroundColor: mine ? chipBg : colors.primarySoft }]}
+              >
+                <Ionicons name="copy-outline" size={15} color={hi} />
+                <Text style={[fonts.mono, { color: hi, fontSize: 13, marginLeft: 6 }]}>Copy {m.otp}</Text>
+              </PressableScale>
+            ) : null}
             {m.txn_id && m.txn_amount != null ? (
-              <Chip
-                label={`${m.txn_direction === 'debit' ? '−' : '+'}${formatPaise(m.txn_amount)} · ${categoryOf(m.txn_cat).name}${m.txn_acct ? '' : ' · needs review'}`}
-                icon="pricetag-outline"
-                color={m.txn_excluded ? colors.textMuted : m.txn_direction === 'debit' ? colors.danger : colors.success}
-                onPress={onOpenTxn}
+              <PressableScale
+                onPress={() => onOpenTxn(m.txn_id!)}
+                accessibilityRole="button"
+                accessibilityLabel={`Transaction ${m.txn_direction === 'debit' ? 'debit' : 'credit'} ${formatPaise(m.txn_amount)}, ${categoryOf(m.txn_cat).name}${m.txn_acct ? (auto ? ', account picked automatically' : '') : ', no account'}. Details`}
                 testID={`txn-chip-${m.id}`}
-                accessibilityLabel="Transaction details"
-              />
+                style={[styles.chip, { backgroundColor: chipBg }]}
+              >
+                <Ionicons
+                  name={m.txn_direction === 'debit' ? 'arrow-up-circle' : 'arrow-down-circle'}
+                  size={16}
+                  color={mine ? fg : m.txn_excluded ? colors.textMuted : m.txn_direction === 'debit' ? colors.danger : colors.success}
+                />
+                <Text style={{ color: fg, fontSize: 13, fontWeight: '800', marginLeft: 5 }}>
+                  {m.txn_direction === 'debit' ? '−' : '+'}
+                  {formatPaise(m.txn_amount)}
+                </Text>
+                <Text style={{ color: muted, fontSize: 12, marginLeft: 6 }}>{categoryOf(m.txn_cat).name}</Text>
+                {auto ? <Text style={[styles.auto, { color: muted, borderColor: muted }]}>auto</Text> : null}
+                <Ionicons name="chevron-forward" size={14} color={muted} style={{ marginLeft: 2 }} />
+              </PressableScale>
             ) : null}
           </View>
         ) : null}
-        <Text style={[styles.time, { color: failed ? colors.danger : colors.textMuted }]}>
-          {time12(m.date)}
-          {failed ? ' · Not sent' : m.box === 'outbox' ? ' · Sending' : ''}
-        </Text>
+        <Text style={[styles.time, { color: failed ? colors.danger : muted }]}>{timeLabel}</Text>
       </Pressable>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
-  day: { textAlign: 'center', fontSize: 12, fontWeight: '600', marginVertical: 10 },
-  bubbleRow: { flexDirection: 'row', paddingHorizontal: 12, marginVertical: 3 },
-  bubble: { maxWidth: '84%', borderRadius: 16, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6 },
-  bubbleChips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8 },
-  time: { fontSize: 11, marginTop: 4, alignSelf: 'flex-end' },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 8, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
-  input: { flex: 1, minHeight: 44, maxHeight: 140, borderRadius: 22, paddingHorizontal: 16, paddingVertical: 10, fontSize: 15 },
-  sim: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 16, paddingHorizontal: 8, minHeight: 44, marginRight: 6 },
-  cannot: { flex: 1, textAlign: 'center', paddingVertical: 12, fontSize: 13 },
+  dayWrap: { alignItems: 'center', marginTop: 16, marginBottom: 4 },
+  dayPill: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },
+  day: { fontSize: 12, fontWeight: '700' },
+  bubbleRow: { flexDirection: 'row', paddingHorizontal: 14 },
+  bubble: { maxWidth: '78%', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8 },
+  inShadow: { elevation: 1, shadowOpacity: 0.06, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
+  tail: { position: 'absolute', bottom: 0 },
+  timeSpacer: { fontSize: 11, color: 'transparent' },
+  time: { position: 'absolute', right: 10, bottom: 6, fontSize: 11 },
+  bubbleChips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginBottom: 14, gap: 6 },
+  chip: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 10, minHeight: 36 },
+  auto: { fontSize: 10, fontWeight: '800', borderWidth: 1, borderRadius: 4, paddingHorizontal: 4, marginLeft: 6, textTransform: 'uppercase' },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 10, paddingTop: 6 },
+  inputWrap: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 24, borderWidth: StyleSheet.hairlineWidth, marginRight: 8, minHeight: 48 },
+  input: { flex: 1, minHeight: 48, maxHeight: 140, paddingHorizontal: 16, paddingTop: 13, paddingBottom: 13, fontSize: 15 },
+  sim: { flexDirection: 'row', alignItems: 'center', borderRadius: 14, paddingHorizontal: 8, height: 30, marginLeft: 8, marginBottom: 9 },
+  send: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  cannotWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: 16, paddingHorizontal: 12, marginBottom: 2 },
+  cannot: { textAlign: 'center', paddingVertical: 12, fontSize: 13, marginLeft: 6 },
 });

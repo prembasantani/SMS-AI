@@ -1,0 +1,7 @@
+{
+  "name": "smsai-brand-tools",
+  "private": true,
+  "description": "Generates app icons and splash images from the SVG logo. Not part of the app bundle.",
+  "scripts": { "build": "tsx build.ts" },
+  "devDependencies": { "sharp": "^0.34.0" }
+}

@@ -1,17 +1,26 @@
 import { createNavigationContainerRef, DarkTheme, DefaultTheme, NavigationContainer, type Theme } from '@react-navigation/native';
+import { useFonts } from 'expo-font';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, AppState, Platform, StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { openDb } from './src/db/database';
 import { native, smsAvailable } from './src/db/native';
 import { findThreadKey, getSetting, messageCount, pushBlockedToNative, setSetting } from './src/db/repo';
-import { loadDemoData, syncNow } from './src/db/sync';
+import { importMessages, loadDemoData, syncNow } from './src/db/sync';
 import { AppContext } from './src/ui/appContext';
+import { APP_NAME, BRAND } from './src/ui/brand/logo';
+import { Splash } from './src/ui/brand/Splash';
 import type { RootStackParamList } from './src/ui/navTypes';
 import { RootNavigator } from './src/ui/navigation';
-import { ThemeProvider, useTheme, type ThemePref } from './src/ui/theme';
+import { PermissionGate } from './src/ui/screens/Gate';
+import { SETTING_ACCENT, SETTING_MODE, SETTING_THEME, ThemeProvider, useTheme, type ThemeInit, type ThemePref } from './src/ui/theme';
+import { DEFAULT_THEME, FONT_FILES } from './src/ui/themes';
+
+// Keep the system splash up until the database, settings and fonts are ready; the JS splash then takes over.
+if (Platform.OS !== 'web') void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 const navRef = createNavigationContainerRef<RootStackParamList>();
 
@@ -30,35 +39,41 @@ async function openLaunchTarget(): Promise<void> {
 }
 
 interface Boot {
-  theme: ThemePref;
-  onboarded: boolean;
+  theme: ThemeInit;
+  /** SMS permission is there and the default-app question was asked before: no gate needed */
+  ready: boolean;
+}
+
+function asMode(v: string | null): ThemePref {
+  return v === 'light' || v === 'dark' || v === 'system' ? v : 'system';
 }
 
 async function boot(): Promise<Boot> {
   await openDb();
-  const theme = ((await getSetting('theme')) as ThemePref | null) ?? 'system';
-  let onboarded = (await getSetting('onboarded')) === '1';
+  const [mode, legacyMode, themeId, accent] = await Promise.all([getSetting(SETTING_MODE), getSetting('theme'), getSetting(SETTING_THEME), getSetting(SETTING_ACCENT)]);
   // Browser builds have no SMS module: start straight away with the sample data.
-  if (Platform.OS === 'web' && !onboarded) {
+  if (Platform.OS === 'web' && (await getSetting('onboarded')) !== '1') {
     await setSetting('onboarded', '1');
-    onboarded = true;
-    if ((await messageCount()) === 0) void loadDemoData().catch((e) => console.warn('[khata] demo load failed', e));
+    if ((await messageCount()) === 0) void loadDemoData().catch((e) => console.warn('[smsai] demo load failed', e));
   }
-  return { theme, onboarded };
+  // Browser test hook (?e2e): lets the screenshot pass add a short two-way chat to the sample data.
+  if (Platform.OS === 'web' && typeof location !== 'undefined' && location.search.includes('e2e')) {
+    (globalThis as { __smsaiImport?: typeof importMessages }).__smsaiImport = importMessages;
+  }
+  let ready = true;
+  if (smsAvailable()) {
+    const [perms, asked] = await Promise.all([native.hasPermissions(), getSetting('ui.defaultAsked')]);
+    ready = perms && asked === '1';
+  }
+  return { theme: { mode: asMode(mode ?? legacyMode), themeId: themeId ?? DEFAULT_THEME, accent }, ready };
 }
 
-function Shell({ initialOnboarded }: { initialOnboarded: boolean }) {
+function Shell() {
   const { colors, dark } = useTheme();
-  const [onboarded, setOnboarded] = useState(initialOnboarded);
-
-  const finishOnboarding = useCallback(() => {
-    setOnboarded(true);
-    void setSetting('onboarded', '1');
-  }, []);
 
   // keep the index fresh: on start, on resume and whenever the native side stores a new SMS
   useEffect(() => {
-    if (!onboarded || !smsAvailable()) return;
+    if (!smsAvailable()) return;
     void syncNow();
     void pushBlockedToNative();
     void openLaunchTarget();
@@ -74,24 +89,52 @@ function Shell({ initialOnboarded }: { initialOnboarded: boolean }) {
       offLaunch();
       sub.remove();
     };
-  }, [onboarded]);
+  }, []);
 
   const navTheme: Theme = useMemo(() => {
     const base = dark ? DarkTheme : DefaultTheme;
     return {
       ...base,
-      colors: { ...base.colors, primary: colors.primary, background: colors.bg, card: colors.surface, text: colors.text, border: colors.border, notification: colors.danger },
+      colors: { ...base.colors, primary: colors.primary, background: colors.bg, card: colors.header, text: colors.text, border: colors.border, notification: colors.danger },
     };
   }, [dark, colors]);
 
-  const ctx = useMemo(() => ({ finishOnboarding }), [finishOnboarding]);
+  return (
+    <NavigationContainer
+      ref={navRef}
+      theme={navTheme}
+      documentTitle={{ formatter: (o, r) => (o?.title ? `${o.title} · ${APP_NAME}` : r?.name ? `${r.name} · ${APP_NAME}` : APP_NAME) }}
+    >
+      <RootNavigator />
+    </NavigationContainer>
+  );
+}
+
+function Main({ initialReady }: { initialReady: boolean }) {
+  const { dark, colors } = useTheme();
+  const [splash, setSplash] = useState(true);
+  const [gatePassed, setGatePassed] = useState(initialReady);
+  const ctx = useMemo(() => ({ finishOnboarding: () => setGatePassed(true) }), []);
+
+  const hideSystemSplash = useCallback(() => {
+    if (Platform.OS === 'web') return;
+    // one frame later, so the JS splash is painted before the system one goes
+    requestAnimationFrame(() => {
+      try {
+        SplashScreen.hide();
+      } catch {
+        // already hidden
+      }
+    });
+  }, []);
 
   return (
     <AppContext.Provider value={ctx}>
-      <NavigationContainer ref={navRef} theme={navTheme} documentTitle={{ formatter: (o, r) => (o?.title ? `${o.title} · Khata` : r?.name ? `${r.name} · Khata` : 'Khata') }}>
-        <RootNavigator onboarded={onboarded} />
-      </NavigationContainer>
-      <StatusBar style={dark ? 'light' : 'dark'} />
+      <View style={{ flex: 1, backgroundColor: colors.bg }}>
+        {gatePassed ? <Shell /> : !splash ? <PermissionGate onDone={() => setGatePassed(true)} /> : null}
+        {splash ? <Splash ready onLayout={hideSystemSplash} onDone={() => setSplash(false)} /> : null}
+      </View>
+      <StatusBar style={splash ? 'light' : dark ? 'light' : 'dark'} />
     </AppContext.Provider>
   );
 }
@@ -99,18 +142,23 @@ function Shell({ initialOnboarded }: { initialOnboarded: boolean }) {
 export default function App() {
   const [state, setState] = useState<Boot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fontsLoaded, fontError] = useFonts(FONT_FILES);
 
   useEffect(() => {
     boot().then(setState, (e) => {
-      console.error('[khata] start failed', e);
+      console.error('[smsai] start failed', e);
       setError(e instanceof Error ? e.message : String(e));
     });
   }, []);
 
+  useEffect(() => {
+    if (error && Platform.OS !== 'web') SplashScreen.hide();
+  }, [error]);
+
   if (error) {
     return (
       <View style={styles.center} testID="boot-error">
-        <Text style={styles.errorTitle}>Khata could not open its database</Text>
+        <Text style={styles.errorTitle}>{APP_NAME} could not open its database</Text>
         <Text style={styles.errorBody}>{error}</Text>
         {Platform.OS === 'web' ? (
           <Text style={styles.errorBody}>
@@ -121,24 +169,19 @@ export default function App() {
       </View>
     );
   }
-  if (!state) {
-    return (
-      <View style={styles.center} testID="boot-loading">
-        <ActivityIndicator size="large" color="#0B7A5C" />
-      </View>
-    );
-  }
+  // the system splash is still showing (the web shows the same colour)
+  if (!state || (!fontsLoaded && !fontError)) return <View style={{ flex: 1, backgroundColor: BRAND.splashBg }} testID="boot-loading" />;
   return (
     <SafeAreaProvider>
       <ThemeProvider initial={state.theme}>
-        <Shell initialOnboarded={state.onboarded} />
+        <Main initialReady={state.ready} />
       </ThemeProvider>
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: '#F3F5F7' },
-  errorTitle: { fontSize: 18, fontWeight: '700', color: '#15212B', textAlign: 'center' },
-  errorBody: { fontSize: 14, color: '#5E6A75', textAlign: 'center', marginTop: 12, lineHeight: 20 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: '#F3F5F2' },
+  errorTitle: { fontSize: 18, fontWeight: '700', color: '#13201A', textAlign: 'center' },
+  errorBody: { fontSize: 14, color: '#5A6A63', textAlign: 'center', marginTop: 12, lineHeight: 20 },
 });

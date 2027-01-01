@@ -1,12 +1,19 @@
 /**
- * Khata SMS module. Android: native Kotlin module "KhataSms". Web / iOS / Expo Go / tests: a
+ * SMS AI SMS module. Android: native Kotlin module "KhataSms". Web / iOS / Expo Go / tests: a
  * stub where isAvailable() is false, reads return empty and writes are no-ops. Nothing here
  * throws at import time.
  */
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
 
-import type { DeviceSms, SimInfo, SmsModule } from './src/types';
+import type {
+  DefaultSmsResult,
+  DeviceSms,
+  RestrictedSettingsState,
+  RuntimePermissionsResult,
+  SimInfo,
+  SmsModule,
+} from './src/types';
 
 export * from './src/types';
 
@@ -28,6 +35,11 @@ export interface SmsModuleExtras {
   onMessagesChanged(listener: () => void): () => void;
   /** Opens system Default apps settings (use when the role prompt no longer appears). */
   openDefaultAppsSettings(): Promise<void>;
+  /**
+   * Android 15+ restricted-settings state for this install, without showing anything. Use it to pick
+   * the right help text (e.g. on the "SMS access needed" screen) before or after a request.
+   */
+  getRestrictedSettingsState(): Promise<RestrictedSettingsState>;
 }
 
 type Subscription = { remove(): void };
@@ -35,8 +47,12 @@ type Subscription = { remove(): void };
 interface NativeKhataSms {
   isDefaultSmsApp(): Promise<boolean>;
   requestDefaultSmsApp(): Promise<boolean>;
+  requestDefaultSmsAppDetailed(): Promise<DefaultSmsResult>;
+  getRestrictedSettingsState(): Promise<RestrictedSettingsState>;
   openDefaultAppsSettings(): Promise<void>;
+  openAppDetails(): Promise<void>;
   requestPermissions(): Promise<boolean>;
+  requestRuntimePermissions(): Promise<RuntimePermissionsResult>;
   hasPermissions(): Promise<boolean>;
   getMessages(options: { sinceDate: number; beforeDate: number; limit: number }): Promise<DeviceSms[]>;
   sendSms(address: string, body: string, subId: number): Promise<void>;
@@ -64,6 +80,14 @@ const native = loadNative();
 
 const noop = () => {};
 
+/** Web / iOS / tests: nothing is granted, and the dialogs cannot be shown. */
+const NO_PERMISSIONS: RuntimePermissionsResult = {
+  sms: 'denied',
+  contacts: 'denied',
+  phone: 'denied',
+  notifications: 'denied',
+};
+
 function subscribe(event: string, listener: () => void): () => void {
   if (!native) return noop;
   const sub = native.addListener(event, () => listener());
@@ -75,8 +99,13 @@ const Sms: SmsModule & SmsModuleExtras = {
 
   isDefaultSmsApp: async () => (native ? native.isDefaultSmsApp() : false),
   requestDefaultSmsApp: async () => (native ? native.requestDefaultSmsApp() : false),
+  requestDefaultSmsAppDetailed: async () => (native ? native.requestDefaultSmsAppDetailed() : 'unavailable'),
   requestPermissions: async () => (native ? native.requestPermissions() : false),
+  requestRuntimePermissions: async () => (native ? native.requestRuntimePermissions() : { ...NO_PERMISSIONS }),
   hasPermissions: async () => (native ? native.hasPermissions() : false),
+  openAppDetails: async () => {
+    if (native) await native.openAppDetails();
+  },
 
   getMessages: async (options) => {
     if (!native) return [];
@@ -116,6 +145,7 @@ const Sms: SmsModule & SmsModuleExtras = {
   openDefaultAppsSettings: async () => {
     if (native) await native.openDefaultAppsSettings();
   },
+  getRestrictedSettingsState: async () => (native ? native.getRestrictedSettingsState() : 'not_applicable'),
 };
 
 export default Sms;

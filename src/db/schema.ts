@@ -6,8 +6,13 @@
  * 'manual' rows are cash entries typed by the user. Demo rows use 'demo:' prefixed keys so they never
  * collide with device rows and can be removed in one go.
  *
- * Tables ending in _edits / _state / overrides / budgets / blocked / settings hold user data and are
- * never touched by a re-sync. Everything else is a rebuildable index of the SMS store.
+ * Tables ending in _edits / _state / _rules / overrides / budgets / blocked / settings / message_groups hold
+ * user data and are never touched by a re-sync. Everything else is a rebuildable index of the SMS store.
+ *
+ * v2 (SMS AI): parse provenance, account identity (raw key as parsed, resolved key after the final pass,
+ * hints for digit-less or unresolved alerts), stated balances as rows, card links, user balances, learned
+ * account mappings and message groups. It upgrades a v1 database in place; after it, the app re-runs the
+ * analysis once (settings 'parser.version', see sync.ts) so old rows get the new fields.
  */
 export const MIGRATIONS: string[] = [
   `
@@ -162,6 +167,85 @@ export const MIGRATIONS: string[] = [
       COALESCE(e.category_id, t.category_id) AS cat,
       COALESCE(e.account_key, t.account_key) AS acct,
       COALESCE(e.excluded, 0) AS excluded
+    FROM txns t LEFT JOIN txn_edits e ON e.fp = t.id;
+  `,
+  `
+  ALTER TABLE messages ADD COLUMN parsed_by TEXT;
+  ALTER TABLE messages ADD COLUMN confidence TEXT;
+
+  ALTER TABLE txns ADD COLUMN raw_account_key TEXT;
+  ALTER TABLE txns ADD COLUMN hint_issuer TEXT;
+  ALTER TABLE txns ADD COLUMN hint_kind TEXT;
+  ALTER TABLE txns ADD COLUMN hint_last TEXT;
+  ALTER TABLE txns ADD COLUMN account_match TEXT;
+  ALTER TABLE txns ADD COLUMN unassigned_reason TEXT;
+  ALTER TABLE txns ADD COLUMN parsed_by TEXT;
+  ALTER TABLE txns ADD COLUMN confidence TEXT;
+  ALTER TABLE txns ADD COLUMN total_limit_paise INTEGER;
+  UPDATE txns SET raw_account_key = account_key,
+    account_match = CASE WHEN account_key IS NULL THEN NULL ELSE 'exact' END
+    WHERE source <> 'manual';
+  CREATE INDEX idx_txns_raw_account ON txns(raw_account_key);
+
+  ALTER TABLE accounts ADD COLUMN resolved_key TEXT;
+  ALTER TABLE accounts ADD COLUMN total_limit_paise INTEGER;
+  UPDATE accounts SET resolved_key = key;
+
+  CREATE TABLE stated_balances (
+    id TEXT PRIMARY KEY NOT NULL,
+    source TEXT NOT NULL,
+    message_id TEXT,
+    raw_account_key TEXT NOT NULL,
+    account_key TEXT,
+    kind TEXT NOT NULL,
+    paise INTEGER NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_stated_account ON stated_balances(account_key, at DESC);
+  CREATE INDEX idx_stated_raw ON stated_balances(raw_account_key);
+  CREATE INDEX idx_stated_message ON stated_balances(message_id);
+  INSERT INTO stated_balances (id, source, message_id, raw_account_key, account_key, kind, paise, at)
+    SELECT 'v1:balance:' || key, source, NULL, key, key, 'balance', balance_paise, balance_at
+    FROM accounts WHERE balance_paise IS NOT NULL AND balance_at IS NOT NULL AND kind <> 'credit_card';
+  INSERT INTO stated_balances (id, source, message_id, raw_account_key, account_key, kind, paise, at)
+    SELECT 'v1:limit:' || key, source, NULL, key, key, 'limit', avail_limit_paise, limit_at
+    FROM accounts WHERE avail_limit_paise IS NOT NULL AND limit_at IS NOT NULL;
+
+  CREATE TABLE account_state (
+    key TEXT PRIMARY KEY NOT NULL,
+    link_set INTEGER NOT NULL DEFAULT 0,
+    linked_to TEXT,
+    user_balance_paise INTEGER,
+    user_balance_at INTEGER
+  );
+
+  CREATE TABLE account_rules (
+    id TEXT PRIMARY KEY NOT NULL,
+    source TEXT NOT NULL,
+    issuer_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    last TEXT NOT NULL,
+    account_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX idx_account_rules_hint ON account_rules(source, issuer_id, kind, last);
+
+  CREATE TABLE message_groups (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL,
+    color TEXT NOT NULL,
+    rules TEXT NOT NULL,
+    ord INTEGER NOT NULL DEFAULT 0
+  );
+
+  DROP VIEW v_txns;
+  CREATE VIEW v_txns AS
+    SELECT t.*,
+      COALESCE(e.category_id, t.category_id) AS cat,
+      COALESCE(e.account_key, t.account_key) AS acct,
+      COALESCE(e.excluded, 0) AS excluded,
+      CASE WHEN e.account_key IS NULL THEN 0 ELSE 1 END AS acct_edited
     FROM txns t LEFT JOIN txn_edits e ON e.fp = t.id;
   `,
 ];

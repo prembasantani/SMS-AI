@@ -9,7 +9,8 @@ const DB_NAME = 'khata.db';
 let dbPromise: Promise<Db> | null = null;
 let dbInstance: Db | null = null;
 
-async function migrate(db: Db): Promise<void> {
+/** Brings a database to the latest schema, one migration per transaction. Safe to call on any version. */
+export async function migrate(db: Db): Promise<void> {
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let version = row?.user_version ?? 0;
   while (version < MIGRATIONS.length) {
@@ -42,6 +43,13 @@ export function openDb(): Promise<Db> {
     });
   }
   return dbPromise;
+}
+
+/** Tests only: use an already open (and migrated) database, or null to reset. */
+export function __setDbForTests(d: Db | null): void {
+  dbInstance = d;
+  dbPromise = d ? Promise.resolve(d) : null;
+  writeChain = Promise.resolve();
 }
 
 /** Synchronous access once openDb() has resolved (App waits for it before rendering). */

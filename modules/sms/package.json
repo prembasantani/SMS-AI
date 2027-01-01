@@ -2,7 +2,7 @@
   "name": "khata-sms",
   "version": "1.0.0",
   "private": true,
-  "description": "Local Expo module: default-SMS-app plumbing for Khata (Android only)",
+  "description": "Local Expo module: default-SMS-app plumbing for SMS AI (Android only)",
   "main": "index.ts",
   "peerDependencies": {
     "expo": "*",

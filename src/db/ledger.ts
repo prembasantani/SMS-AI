@@ -279,3 +279,115 @@ export function parseRupees(input: string): number | null {
   const p = Number((m[2] ?? '').padEnd(2, '0') || '0');
   return rupees * 100 + p;
 }
+
+// ---------- Account balances (docs/V2.md "Balance logic") ----------
+
+export interface BalanceTxn {
+  id: string;
+  direction: Direction;
+  amountPaise: number;
+  occurredAt: number;
+  /** not a duplicate and not excluded */
+  counts: boolean;
+  /** counts as spend (isSpend) */
+  spend: boolean;
+  /** balance stated in the alert (bank / wallet) */
+  balancePaise: number | null;
+  /** available limit stated in the alert (cards) */
+  availableLimitPaise: number | null;
+}
+
+export interface StatedValue {
+  kind: 'balance' | 'limit';
+  paise: number;
+  at: number;
+}
+
+export interface BalanceInput {
+  /** credit cards track the available limit; everything else the balance */
+  isCard: boolean;
+  /** the account's transactions, plus those of debit cards linked to it */
+  txns: BalanceTxn[];
+  /** balance-only / limit-only messages of the account (and linked cards) */
+  stated: StatedValue[];
+  /** "Set current balance" (for cards: the available limit) */
+  user: { paise: number; at: number } | null;
+  totalLimitPaise: number | null;
+  month: { start: number; end: number };
+}
+
+export interface BalanceResult {
+  /** bank / wallet: the balance; cards: the available limit. null = no anchor */
+  balancePaise: number | null;
+  source: 'bank' | 'user' | null;
+  anchorAt: number | null;
+  estimated: boolean;
+  /**
+   * The estimate could not be trusted: the anchor is older than STALE_ANCHOR_MS with alerts after it, or a
+   * bank/wallet estimate went below zero (alerts are missing, typically salary or cash deposits). The value
+   * is then the anchor itself, not a guess, and the UI asks the user to update it.
+   */
+  stale: boolean;
+  availableLimitPaise: number | null;
+  outstandingPaise: number | null;
+  spentThisMonthPaise: number;
+}
+
+/** An anchor older than this, with transactions after it, is too old to estimate from. */
+export const STALE_ANCHOR_MS = 45 * 24 * 60 * 60 * 1000;
+
+/**
+ * One balance per account. Anchor = the latest value the bank stated, or the user's entry if that is newer. Then
+ * anchor + credits after it − debits after it, skipping duplicates and excluded alerts; transfers count
+ * because money moved. `estimated` when anything was added after the anchor. Integer paise throughout.
+ */
+export function computeBalance(inp: BalanceInput): BalanceResult {
+  const want: StatedValue['kind'] = inp.isCard ? 'limit' : 'balance';
+  let anchor: { paise: number; at: number; txnId: string | null } | null = null;
+  for (const t of inp.txns) {
+    const v = inp.isCard ? t.availableLimitPaise : t.balancePaise;
+    if (!t.counts || v == null) continue;
+    if (!anchor || t.occurredAt > anchor.at || (t.occurredAt === anchor.at && anchor.txnId === null)) anchor = { paise: v, at: t.occurredAt, txnId: t.id };
+  }
+  for (const s of inp.stated) {
+    if (s.kind !== want) continue;
+    if (!anchor || s.at > anchor.at) anchor = { paise: s.paise, at: s.at, txnId: null };
+  }
+  let source: BalanceResult['source'] = anchor ? 'bank' : null;
+  // The user's entry wins when it is newer than the bank's last statement (e.g. after "Update" on a stale balance).
+  if (inp.user && (!anchor || inp.user.at > anchor.at)) {
+    anchor = { paise: inp.user.paise, at: inp.user.at, txnId: null };
+    source = 'user';
+  }
+  let spent = 0;
+  for (const t of inp.txns) if (t.spend && t.counts && t.occurredAt >= inp.month.start && t.occurredAt < inp.month.end) spent += t.amountPaise;
+
+  let value: number | null = null;
+  let estimated = false;
+  let stale = false;
+  if (anchor) {
+    value = anchor.paise;
+    let latest = anchor.at;
+    for (const t of inp.txns) {
+      if (!t.counts || t.id === anchor.txnId || t.occurredAt <= anchor.at) continue;
+      value += t.direction === 'credit' ? t.amountPaise : -t.amountPaise;
+      estimated = true;
+      if (t.occurredAt > latest) latest = t.occurredAt;
+    }
+    if (estimated && (latest - anchor.at > STALE_ANCHOR_MS || (!inp.isCard && value < 0))) {
+      value = anchor.paise;
+      estimated = false;
+      stale = true;
+    }
+  }
+  return {
+    balancePaise: value,
+    source,
+    anchorAt: anchor?.at ?? null,
+    estimated,
+    stale,
+    availableLimitPaise: inp.isCard ? value : null,
+    outstandingPaise: inp.isCard && value !== null && inp.totalLimitPaise != null ? inp.totalLimitPaise - value : null,
+    spentThisMonthPaise: spent,
+  };
+}

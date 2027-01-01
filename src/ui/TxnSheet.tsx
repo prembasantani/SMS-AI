@@ -10,6 +10,7 @@ import { Button, categoryOf, Chip, SectionTitle, Sheet, type IconName } from './
 import { confirm, errorText, info, toast } from './dialogs';
 import { debitCardTitle } from './AccountCard';
 import { formatPaise, masked, stamp } from './format';
+import { isAutoMatched } from './data';
 import { useTheme } from './theme';
 
 /** Transaction details: change category (optionally for the merchant), assign account, exclude. */
@@ -51,7 +52,7 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
           <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>{t.counterparty ?? (t.direction === 'debit' ? 'Payment' : 'Received')}</Text>
           <Text style={{ color: colors.textMuted, marginTop: 2 }}>
             {stamp(t.occurred_at)}
-            {manual ? ' · Cash' : acct ? ` · ${debitCardTitle(acct) ?? `${masked(acct.last)} ${acct.issuer_name}`}` : ' · Account not known'}
+            {manual ? ' · Cash' : acct ? ` · ${debitCardTitle(acct) ?? `${masked(acct.last)} ${acct.issuer_name}`}` : ' · No account'}
             {t.duplicate_of ? ' · duplicate alert, counted once' : ''}
           </Text>
           {t.body ? (
@@ -92,6 +93,11 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
           {!manual ? (
             <>
               <SectionTitle style={{ marginHorizontal: 0 }}>Account</SectionTitle>
+              {isAutoMatched(t) ? (
+                <Text style={{ color: colors.textMuted, fontSize: 13, marginBottom: 8 }} testID="txn-auto-note">
+                  Picked automatically: the message gives only part of the number, or this is your only account of that kind there. Tap another to change it.
+                </Text>
+              ) : null}
               {sameSource.length === 0 ? (
                 <Text style={{ color: colors.textMuted }}>No accounts found yet. Accounts appear from bank, card and wallet messages.</Text>
               ) : (

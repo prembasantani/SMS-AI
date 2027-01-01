@@ -3,7 +3,7 @@
  * the issuer comes from the sender id first and the body second, payee banks never create accounts, and
  * digits are only ever taken from a masked number or a number written right after an account/card word.
  */
-import type { AccountKind, AccountRef } from './types';
+import type { AccountHint, AccountHintKind, AccountKind, AccountRef } from './types';
 import { type Issuer, issuersInText } from './senders';
 
 export type MentionKind = 'account' | 'card' | 'credit_card' | 'debit_card' | 'loan' | 'other';
@@ -20,7 +20,7 @@ export interface Mention {
 
 // keyword + filler + number
 const KEYWORD_MENTION_RE =
-  /\b(a\/c|a\/c\.|ac|acct|acc|account|card|cc)(?:\s*(?:no|number|num|nos)\.?)?(?:\s*(?:ending|ends)(?:\s*(?:with|in|:))?)?(?:\s*(?:last\s*\d\s*digits?|no\.?))?\s*[:\-#]?\s*((?:\d{0,6}[x*#•]{1,}[x*#•\s.]*)?\d{3,6}|\d{7,18})(?![\d,]*\d|\.\d)/gi;
+  /\b(a\/c|a\/c\.|ac|acct|acc|account|card|cc)(?:\s*(?:no|number|num|nos)\.?)?(?:\s*(?:ending|ends)(?:\s*(?:with|in|:))?)?(?:\s*(?:last\s*\d\s*digits?|no\.?))?\s*[:\-#(]?\s*((?:\d{0,6}[x*#•]{1,}[x*#•\s.]*)?\d{3,6}|\d{7,18})(?![\d,]*\d|\.\d)/gi;
 // bare masked number: XX1234, **1234, 4315XXXXXXXX1234, X1234 (needs at least 2 mask chars when bare)
 const MASKED_RE = /(?<![A-Za-z0-9])(\d{0,6}[Xx*#•]{2,}[Xx*#•\s]*\d{3,6})(?![\d,]*\d|\.\d)/g;
 const ENDING_RE = /\bending(?:\s+(?:with|in))?\s*[:\-]?\s*(\d{3,6})\b/gi;
@@ -33,9 +33,32 @@ const FROM_BEFORE_RE = /\b(?:from|by|remitter|sender|frm)\b[^.;]{0,24}$/i;
 const CREDIT_TO_RE = /\b(?:credited|deposited|received|added)\b[^.;]{0,12}\b(?:to|in|into)\b[^.;]{0,24}$/i;
 const DEBIT_FROM_RE = /\b(?:debited|withdrawn|deducted|spent|paid|sent)\b[^.;]{0,12}\b(?:from|on|using|via)\b[^.;]{0,24}$/i;
 
-function lastDigits(num: string): string {
+export function lastDigits(num: string): string {
   const d = num.replace(/\D/g, '');
   return d.length > 4 ? d.slice(-4) : d;
+}
+
+const KIND_AFTER_RE = /^\s*(?:bank\s+)?(credit\s*card|debit\s*card|card|a\/c|acct|account)\b/i;
+
+/**
+ * Kind word (and issuer name) written after the number: "XXXX4723 RBL Bank credit card: Rs 300 debited".
+ * Only what directly follows counts: an optional issuer name, an optional "bank", then the kind word.
+ */
+function kindAfter(text: string, end: number): { kind: MentionKind | null; issuer: Issuer | null } {
+  const after = text.slice(end, end + 48);
+  if (/^\s*[.;:,]/.test(after)) return { kind: null, issuer: null };
+  let rest = after.replace(/^\s+/, '');
+  let issuer: Issuer | null = null;
+  const hits = issuersInText(rest);
+  if (hits.length && hits[0].index === 0) {
+    issuer = hits[0].issuer;
+    rest = rest.slice(hits[0].end);
+  }
+  const m = KIND_AFTER_RE.exec(rest);
+  if (!m) return { kind: null, issuer };
+  const w = m[1].toLowerCase().replace(/\s+/g, ' ');
+  const kind: MentionKind = w.startsWith('credit') ? 'credit_card' : w.startsWith('debit') ? 'debit_card' : w === 'card' ? 'card' : 'account';
+  return { kind, issuer };
 }
 
 function kindFromContext(keyword: string, before: string): MentionKind {
@@ -63,7 +86,12 @@ export function findMentions(text: string, direction: 'debit' | 'credit' | null,
     const before = text.slice(Math.max(0, index - 48), index);
     const after = text.slice(end, end + 24);
     let score = 0;
-    const issuerNear = named.find((n) => n.end <= index && index - n.end <= 22 && !/[.;]/.test(text.slice(n.end, index)));
+    const after2 = kindAfter(text, end);
+    // a kind word after the number refines a bare mask or a generic "card" ("XXXX4723 RBL Bank credit card")
+    if (after2.kind && (kind === 'account' || (kind === 'card' && after2.kind !== 'account'))) kind = after2.kind;
+    const issuerNear =
+      named.find((n) => n.end <= index && index - n.end <= 22 && !/[.;]/.test(text.slice(n.end, index))) ??
+      (after2.issuer ? { issuer: after2.issuer, index: end, end } : undefined);
     if (OWN_BEFORE_RE.test(before)) score += 3;
     // "to your own a/c": ours, but the destination, not the account a debit alert is about
     if (SELF_BEFORE_RE.test(before)) score -= direction === 'credit' ? 0 : 5;
@@ -141,9 +169,20 @@ export interface Resolved {
   account: AccountRef | null;
   /** an own mention exists but is a debit card or loan, or could not be tied to an issuer */
   unresolvedReason: string | null;
+  /** issuer ('' when unknown), kind word and digits of the own mention that was considered */
+  hint: AccountHint | null;
 }
 
-function signatureIssuer(text: string): Issuer | null {
+export function hintKindOf(kind: MentionKind): AccountHintKind {
+  return kind === 'credit_card' || kind === 'debit_card' || kind === 'card' ? kind : 'account';
+}
+
+/** The hint an account key stands for ("icici:bank:902" -> icici / bank / 902). */
+export function hintFromRef(ref: AccountRef): AccountHint {
+  return { issuerId: ref.issuerId, kind: ref.isDebitCard ? 'debit_card' : ref.kind, last: ref.last };
+}
+
+export function signatureIssuer(text: string): Issuer | null {
   const tail = text.slice(-40);
   const hits = issuersInText(tail);
   if (hits.length && /^[\s\-–,.]*(?:regards,?|team|thanks?,?|-)?[\s\-–]*$/i.test(tail.slice(0, hits[hits.length - 1].index).slice(-12)))
@@ -175,12 +214,15 @@ export function resolveAccount(inp: ResolveInput): Resolved {
     let issuer: Issuer | null = null;
     if (senderIssuer && !senderIssuer.upiApp) issuer = senderIssuer;
     else if (senderIssuer?.upiApp || senderUnknown) issuer = m.namedIssuer ?? (senderUnknown ? signatureIssuer(text) : null);
-    if (!issuer) return { account: null, unresolvedReason: 'no issuer for account' };
+    const hint: AccountHint = { issuerId: issuer?.id ?? '', kind: hintKindOf(m.kind), last: m.last };
+    const fail = (reason: string): Resolved => ({ account: null, unresolvedReason: reason, hint });
+    const ok = (account: AccountRef): Resolved => ({ account, unresolvedReason: null, hint: hintFromRef(account) });
+    if (!issuer) return fail('no issuer for account');
 
     let kind: AccountKind | null = null;
     if (m.kind === 'debit_card') {
-      if (!issuer.kinds.includes('bank')) return { account: null, unresolvedReason: 'debit card from a non-bank issuer' };
-      return { account: makeDebitCardRef(issuer, m.last), unresolvedReason: null };
+      if (!issuer.kinds.includes('bank')) return fail('debit card from a non-bank issuer');
+      return ok(makeDebitCardRef(issuer, m.last));
     }
     if (m.kind === 'credit_card') kind = 'credit_card';
     else if (m.kind === 'card') {
@@ -188,21 +230,43 @@ export function resolveAccount(inp: ResolveInput): Resolved {
       else if (issuer.kinds.includes('credit_card') && creditCardHints) kind = 'credit_card';
       // a bank that issues no credit cards under this name (SBI: those are "SBI Card") means a debit card
       else if (issuer.kinds.includes('bank') && !issuer.kinds.includes('credit_card') && !issuer.kinds.includes('wallet'))
-        return { account: makeDebitCardRef(issuer, m.last), unresolvedReason: null };
-      else return { account: null, unresolvedReason: 'card type unclear' };
+        return ok(makeDebitCardRef(issuer, m.last));
+      else return fail('card type unclear');
     } else {
       // a/c, account, bare masked number
       if (issuer.kinds.includes('bank')) kind = 'bank';
       else if (issuer.kinds.includes('credit_card')) kind = 'credit_card';
       else if (issuer.kinds.includes('wallet')) kind = 'wallet';
     }
-    if (!kind || !issuer.kinds.includes(kind)) return { account: null, unresolvedReason: 'issuer does not offer this kind' };
-    return { account: makeRef(issuer, kind, m.last), unresolvedReason: null };
+    if (!kind || !issuer.kinds.includes(kind)) return fail('issuer does not offer this kind');
+    return ok(makeRef(issuer, kind, m.last));
   }
 
   if (senderIssuer && senderIssuer.kinds.includes('wallet') && !senderIssuer.upiApp && (walletWord || senderIssuer.kinds[0] === 'wallet')) {
-    if (walletWord || !mentions.length) return { account: makeRef(senderIssuer, 'wallet', ''), unresolvedReason: null };
+    if (walletWord || !mentions.length) {
+      const account = makeRef(senderIssuer, 'wallet', '');
+      return { account, unresolvedReason: null, hint: hintFromRef(account) };
+    }
   }
-  if (senderIssuer?.upiApp && walletWord) return { account: makeRef(senderIssuer, 'wallet', ''), unresolvedReason: null };
-  return { account: null, unresolvedReason: mentions.length ? 'only payee accounts found' : 'no account number' };
+  if (senderIssuer?.upiApp && walletWord) {
+    const account = makeRef(senderIssuer, 'wallet', '');
+    return { account, unresolvedReason: null, hint: hintFromRef(account) };
+  }
+  if (mentions.length) return { account: null, unresolvedReason: 'only payee accounts found', hint: null };
+  // no digits at all ("credited to your SBI Credit Card"): keep issuer + kind so a later pass can attach the
+  // transaction when exactly one such account exists
+  const issuer = senderIssuer && !senderIssuer.upiApp ? senderIssuer : senderUnknown ? signatureIssuer(text) : null;
+  if (!issuer) return { account: null, unresolvedReason: 'no account number', hint: null };
+  const kind: AccountHintKind | null = /\bcredit\s*card\b/i.test(text)
+    ? 'credit_card'
+    : /\bdebit\s*card\b/i.test(text)
+      ? 'debit_card'
+      : /\bcard\b/i.test(text)
+        ? 'card'
+        : /\b(?:a\/c|acct|account)\b/i.test(text)
+          ? 'account'
+          : issuer.kinds.length === 1
+            ? issuer.kinds[0]
+            : null;
+  return { account: null, unresolvedReason: 'no account number', hint: kind ? { issuerId: issuer.id, kind, last: '' } : null };
 }

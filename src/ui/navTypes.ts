@@ -9,7 +9,6 @@ export type TabParamList = {
 };
 
 export type RootStackParamList = {
-  Onboarding: undefined;
   Tabs: NavigatorScreenParams<TabParamList> | undefined;
   Thread: { key: string; address?: string; name?: string };
   Compose: { address?: string; body?: string } | undefined;

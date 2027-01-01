@@ -9,7 +9,7 @@ const LABELS: Record<string, string> = {
   import: 'Importing your messages',
   incremental: 'Checking for new messages',
   demo: 'Loading sample data',
-  reanalyze: 'Re-reading messages',
+  reanalyze: 'Upgrading your data…',
   rebuild: 'Rebuilding from SMS',
 };
 

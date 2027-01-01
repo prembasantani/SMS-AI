@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local signed release build + checks.
-#   npm run apk                 phones: arm64-v8a + armeabi-v7a -> build-output/Khata.apk
+#   npm run apk                 phones: arm64-v8a + armeabi-v7a -> build-output/SMS-AI.apk
 #   npm run apk -- x86_64       emulator only
 # Reads signing from ~/.khata-signing/khata.env (never commit it).
 #
@@ -45,8 +45,8 @@ cd ..
 
 APK=android/app/build/outputs/apk/release/app-release.apk
 mkdir -p build-output
-cp "$APK" build-output/Khata.apk
-APK=build-output/Khata.apk
+cp "$APK" build-output/SMS-AI.apk
+APK=build-output/SMS-AI.apk
 
 "$BT/zipalign" -c -P 16 -v 4 "$APK" > /dev/null && echo "zipalign: OK"
 "$BT/apksigner" verify --verbose --print-certs --min-sdk-version 18 "$APK" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)"

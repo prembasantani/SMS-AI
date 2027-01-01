@@ -1,12 +1,16 @@
 /** analyze(): one SMS in, one Analysis out. Rules first, the small model only breaks ties. */
-import type { Analysis, CategoryOverrides, MessageType, ParsedReminder, ParsedTxn, RawSms } from './types';
-import { collapse, findAmounts, stripFooter } from './text';
+import type {
+  AccountHint, AccountRef, Analysis, CategoryOverrides, Confidence, Direction, MessageType, ParsedBy, ParsedReminder, ParsedTxn, RawSms,
+} from './types';
+import { collapse, findAmounts, stripFooter, toPaise } from './text';
 import { type Issuer, type KnownSender, type SenderInfo, issuerFromSender, issuersInText, knownSender, parseSender } from './senders';
 import { extractOtp } from './otp';
-import { resolveAccount, findMentions } from './accounts';
+import { resolveAccount, findMentions, hintFromRef, lastDigits, makeDebitCardRef, makeRef, signatureIssuer } from './accounts';
 import {
-  ATM_RE, CARD_BILL_PAID_RE, CARD_PAYMENT_RE, OWN_TRANSFER_RE, REFUND_WORD_RE, extractCounterparty, isPending, parseTxnCore,
+  ATM_RE, CARD_BILL_PAID_RE, CARD_PAYMENT_RE, OWN_TRANSFER_RE, REFUND_WORD_RE, TOTAL_LIMIT_BEFORE_RE, cleanCounterparty, extractCounterparty,
+  isPending, parseTxnCore,
 } from './txn';
+import { type TemplateHit, TEMPLATE_ISSUERS, matchTemplate } from './templates';
 import { categorize } from './categories';
 import { pickDueDate, pickReminderAmount, reminderKind, reminderTitle } from './reminder';
 import { featurize, predictType, traceModel } from './model';
@@ -71,7 +75,196 @@ interface Ctx {
   overrides?: CategoryOverrides;
 }
 
-function buildTxn(ctx: Ctx, promo: number): ParsedTxn | null {
+/** Direction, amount and account of a money message, before transfer / category / counterparty. */
+interface MoneyCore {
+  direction: Direction;
+  amountPaise: number;
+  balancePaise: number | null;
+  availableLimitPaise: number | null;
+  totalLimitPaise: number | null;
+  reference: string | null;
+  account: AccountRef | null;
+  hint: AccountHint | null;
+  unresolvedReason: string | null;
+  /** merchant / payee captured by a template */
+  merchant: string | null;
+  atm: boolean;
+  cardPaymentWording: boolean;
+}
+
+interface MoneyResult {
+  txn: ParsedTxn;
+  parsedBy: ParsedBy;
+  confidence: Confidence;
+  reason: string | null;
+}
+
+function withHeaderHint(ctx: Ctx, hint: AccountHint | null): AccountHint | null {
+  if (!hint) return null;
+  if (hint.issuerId) return hint;
+  return ctx.sender.header ? { ...hint, issuerId: `hdr:${ctx.sender.header}` } : null;
+}
+
+function finishTxn(ctx: Ctx, c: MoneyCore): ParsedTxn {
+  const { core } = ctx;
+  const account = c.account;
+  const isAtm = c.direction === 'debit' && (c.atm || ATM_RE.test(core));
+  const refund = c.direction === 'credit' && REFUND_WORD_RE.test(core);
+  let isTransfer = false;
+  if (!refund && !isAtm) {
+    const cardAcct = account ? account.kind === 'credit_card' : c.hint?.kind === 'credit_card';
+    if (cardAcct && c.direction === 'credit' && (c.cardPaymentWording || CARD_PAYMENT_RE.test(core))) isTransfer = true;
+    else if (c.direction === 'debit' && account?.kind !== 'credit_card' && CARD_BILL_PAID_RE.test(core)) isTransfer = true;
+    else if (OWN_TRANSFER_RE.test(core)) isTransfer = true;
+    else if (account?.kind === 'wallet' && c.direction === 'credit' && /\b(?:added|loaded|top\s*-?\s*up)\b/i.test(core) && !/\bcashback\b/i.test(core)) isTransfer = true;
+  }
+  const cp = isAtm ? { name: null, vpa: null, personHint: false, merchantHint: false } : extractCounterparty(core, c.direction);
+  let name = cp.name;
+  let merchantHint = cp.merchantHint;
+  if (!isAtm && c.merchant) {
+    const m = /^(?:upi|imps|neft|rtgs)[\/:\-]/i.test(c.merchant) ? null : cleanCounterparty(c.merchant);
+    if (m && !(m.includes('@') && cp.name && !cp.name.includes('@'))) {
+      name = m;
+      if (!m.includes('@') && !cp.personHint) merchantHint ||= c.direction === 'debit' && /\bat\s*$/i.test(core.slice(0, core.indexOf(c.merchant)));
+    }
+  }
+  const counterparty = isTransfer && c.cardPaymentWording ? null : name;
+  const categoryId = categorize(
+    {
+      direction: c.direction,
+      counterparty,
+      coreText: core,
+      isAtm,
+      isTransfer,
+      personHint: cp.personHint,
+      merchantHint: merchantHint || (account?.kind === 'credit_card' && c.direction === 'debit'),
+    },
+    ctx.overrides,
+  );
+  return {
+    direction: c.direction,
+    amountPaise: c.amountPaise,
+    account,
+    counterparty,
+    categoryId,
+    isTransfer,
+    reference: c.reference,
+    balancePaise: account?.kind === 'credit_card' ? null : c.balancePaise,
+    availableLimitPaise: account?.kind === 'credit_card' || (account === null && c.availableLimitPaise !== null) ? c.availableLimitPaise : null,
+    totalLimitPaise: account?.kind === 'credit_card' || account === null ? c.totalLimitPaise : null,
+    occurredAt: ctx.sms.date,
+    accountHint: withHeaderHint(ctx, c.hint),
+    unresolvedReason: account ? null : c.unresolvedReason,
+  };
+}
+
+const DEBIT_WORD_RE = /^(?:debit|dr|withdrawn|deducted|sent|transferred|paid|spent)/i;
+
+function templateDirection(hit: TemplateHit): Direction {
+  const d = hit.groups.direction;
+  if (d) return DEBIT_WORD_RE.test(d) ? 'debit' : 'credit';
+  const e = hit.template.event;
+  return e === 'credit' || e === 'card_payment' || e === 'refund' || e === 'wallet_topup' ? 'credit' : 'debit';
+}
+
+/** Account of a template match. Kind comes from the template, then its `kind` group; never guessed. */
+function templateAccount(ctx: Ctx, hit: TemplateHit, limitStated: boolean): { account: AccountRef | null; hint: AccountHint | null; reason: string | null } {
+  const g = hit.groups;
+  let issuer: Issuer | null = ctx.issuer;
+  const last = g.last ? lastDigits(g.last) : '';
+  const word = (g.kind ?? '').toLowerCase().replace(/\s+/g, ' ');
+  let kind = hit.template.kind ?? (word.startsWith('credit') ? 'credit_card' : word.startsWith('debit') ? 'debit_card' : word === 'card' ? 'card' : 'bank');
+  if (kind === 'account') kind = 'bank';
+  if (g.bank !== undefined) {
+    const h = issuersInText(g.bank);
+    issuer = h.length ? h[0].issuer : null;
+  }
+  const hint: AccountHint = { issuerId: issuer?.id ?? '', kind: kind === 'wallet' ? 'wallet' : kind, last };
+  const fail = (reason: string) => ({ account: null, hint, reason });
+  if (!issuer) return fail('bank not recognised');
+  if (kind === 'wallet') return issuer.kinds.includes('wallet') ? { account: makeRef(issuer, 'wallet', ''), hint, reason: null } : fail('issuer has no wallet');
+  if (issuer.upiApp) return fail('no issuer for account');
+  if (!last) return fail('no account number');
+  let ref: AccountRef | null = null;
+  if (kind === 'debit_card') {
+    if (!issuer.kinds.includes('bank')) return fail('debit card from a non-bank issuer');
+    ref = makeDebitCardRef(issuer, last);
+  } else if (kind === 'card') {
+    const e = hit.template.event;
+    if (issuer.kinds.length === 1 && issuer.kinds[0] === 'credit_card') ref = makeRef(issuer, 'credit_card', last);
+    else if (issuer.kinds.includes('credit_card') && (limitStated || e === 'card_spend' || e === 'card_payment' || e === 'refund')) ref = makeRef(issuer, 'credit_card', last);
+    else if (issuer.kinds.includes('bank') && !issuer.kinds.includes('credit_card')) ref = makeDebitCardRef(issuer, last);
+    else return fail('card type unclear');
+  } else if (kind === 'credit_card') {
+    if (!issuer.kinds.includes('credit_card')) return fail('issuer does not offer this kind');
+    ref = makeRef(issuer, 'credit_card', last);
+  } else {
+    if (!issuer.kinds.includes('bank')) return fail('issuer does not offer this kind');
+    ref = makeRef(issuer, 'bank', last);
+  }
+  return { account: ref, hint: hintFromRef(ref), reason: null };
+}
+
+function amountOf(s: string | undefined): number | null {
+  if (!s) return null;
+  const neg = s.startsWith('-');
+  const p = toPaise(s.replace(/^-/, ''));
+  return p === null ? null : neg ? -p : p;
+}
+
+type TemplateOutcome =
+  | { kind: 'txn'; money: MoneyResult }
+  | { kind: 'balance'; balance: NonNullable<Analysis['balance']>; parsedBy: ParsedBy }
+  | { kind: 'declined'; parsedBy: ParsedBy }
+  | null;
+
+function tryTemplates(ctx: Ctx): TemplateOutcome {
+  const { core, issuer } = ctx;
+  if (!issuer || !TEMPLATE_ISSUERS.has(issuer.id)) return null;
+  const hit = matchTemplate(issuer.id, core);
+  if (!hit) return null;
+  const parsedBy: ParsedBy = `template:${hit.template.id}`;
+  const e = hit.template.event;
+  if (e === 'declined') return { kind: 'declined', parsedBy };
+  if (e === 'balance') {
+    const bal = amountOf(hit.groups.balance);
+    const r = templateAccount(ctx, hit, false);
+    if (bal === null || !r.account || r.account.kind === 'credit_card') return null;
+    return { kind: 'balance', balance: { account: r.account, balancePaise: bal }, parsedBy };
+  }
+  if (isPending(core)) return null;
+  const amountPaise = amountOf(hit.groups.amount);
+  if (!amountPaise || amountPaise <= 0) return null;
+  // generic finders fill what the template leaves out
+  const generic = parseTxnCore(core, true);
+  const amounts = findAmounts(core);
+  const limFromText = amounts.find((a) => a.role === 'limit' && !TOTAL_LIMIT_BEFORE_RE.test(core.slice(Math.max(0, a.index - 40), a.index)));
+  const availableLimitPaise = amountOf(hit.groups.limit) ?? limFromText?.paise ?? null;
+  const limitStated = availableLimitPaise !== null || /\b(?:avl|available|avail|avbl)\.?\s*(?:credit\s+)?(?:limit|lmt)\b/i.test(core);
+  const balancePaise = amountOf(hit.groups.balance) ?? amounts.find((a) => a.role === 'balance')?.paise ?? null;
+  const r = templateAccount(ctx, hit, limitStated);
+  const direction = templateDirection(hit);
+  const txn = finishTxn(ctx, {
+    direction,
+    amountPaise,
+    balancePaise,
+    availableLimitPaise,
+    totalLimitPaise: generic?.totalLimitPaise ?? null,
+    reference: hit.groups.ref ? hit.groups.ref.toUpperCase() : generic?.reference ?? null,
+    account: r.account,
+    hint: r.hint,
+    unresolvedReason: r.reason,
+    merchant: hit.groups.merchant ?? null,
+    atm: e === 'atm',
+    cardPaymentWording: e === 'card_payment',
+  });
+  return {
+    kind: 'txn',
+    money: { txn, parsedBy, confidence: r.account ? 'high' : 'low', reason: r.account ? null : r.reason },
+  };
+}
+
+function buildTxn(ctx: Ctx, promo: number): MoneyResult | null {
   const { core, issuer, senderUnknown } = ctx;
   const cardIssuer = !!issuer && issuer.kinds.includes('credit_card');
   const mentionsCard = /\bcard\b|\bcc\b/i.test(core);
@@ -80,7 +273,8 @@ function buildTxn(ctx: Ctx, promo: number): ParsedTxn | null {
   if (!t) return null;
 
   const hasMask = findMentions(core, t.direction, issuer).some((m) => m.score >= 0);
-  if (senderUnknown && !(hasMask && (issuersInText(core).length > 0 || /\b(?:a\/c|acct|account|card)\b/i.test(core)))) return null;
+  const sigIssuer = senderUnknown ? signatureIssuer(core) : null;
+  if (senderUnknown && !(hasMask && (issuersInText(core).length > 0 || sigIssuer || /\b(?:a\/c|acct|account|card)\b/i.test(core)))) return null;
   if (promo >= 2 && !t.reference && t.balancePaise === null) return null;
 
   const limitStated = t.availableLimitPaise !== null || /\b(?:avl|available|avail)\.?\s*(?:credit\s+)?(?:limit|lmt)\b/i.test(core);
@@ -92,42 +286,26 @@ function buildTxn(ctx: Ctx, promo: number): ParsedTxn | null {
     senderUnknown,
     creditCardHints: limitStated || cardPaymentWording || (spentWord && !/\bdebit\s+card\b/i.test(core)),
   });
-  const account = resolved.account;
-
-  const isAtm = t.direction === 'debit' && ATM_RE.test(core);
-  const refund = t.direction === 'credit' && REFUND_WORD_RE.test(core);
-  let isTransfer = false;
-  if (!refund && !isAtm) {
-    if (account?.kind === 'credit_card' && t.direction === 'credit' && (cardPaymentWording || CARD_PAYMENT_RE.test(core))) isTransfer = true;
-    else if (t.direction === 'debit' && account?.kind !== 'credit_card' && CARD_BILL_PAID_RE.test(core)) isTransfer = true;
-    else if (OWN_TRANSFER_RE.test(core)) isTransfer = true;
-    else if (account?.kind === 'wallet' && t.direction === 'credit' && /\b(?:added|loaded|top\s*-?\s*up)\b/i.test(core) && !/\bcashback\b/i.test(core)) isTransfer = true;
-  }
-  const cp = isAtm ? { name: null, vpa: null, personHint: false, merchantHint: false } : extractCounterparty(core, t.direction);
-  const counterparty = isTransfer && cardPaymentWording ? null : cp.name;
-  const categoryId = categorize(
-    {
-      direction: t.direction,
-      counterparty,
-      coreText: core,
-      isAtm,
-      isTransfer,
-      personHint: cp.personHint,
-      merchantHint: cp.merchantHint || (account?.kind === 'credit_card' && t.direction === 'debit'),
-    },
-    ctx.overrides,
-  );
-  return {
+  const txn = finishTxn(ctx, {
     direction: t.direction,
     amountPaise: t.amountPaise,
-    account,
-    counterparty,
-    categoryId,
-    isTransfer,
+    balancePaise: t.balancePaise,
+    availableLimitPaise: t.availableLimitPaise,
+    totalLimitPaise: t.totalLimitPaise,
     reference: t.reference,
-    balancePaise: account?.kind === 'credit_card' ? null : t.balancePaise,
-    availableLimitPaise: account?.kind === 'credit_card' || (account === null && t.availableLimitPaise !== null) ? t.availableLimitPaise : null,
-    occurredAt: ctx.sms.date,
+    account: resolved.account,
+    hint: resolved.hint,
+    unresolvedReason: resolved.unresolvedReason,
+    merchant: null,
+    atm: false,
+    cardPaymentWording,
+  });
+  const templated = !!issuer && TEMPLATE_ISSUERS.has(issuer.id);
+  return {
+    txn,
+    parsedBy: 'generic',
+    confidence: txn.account ? 'medium' : 'low',
+    reason: txn.account ? (templated ? 'no template matched' : 'no templates for this issuer') : txn.unresolvedReason ?? 'no account',
   };
 }
 
@@ -178,8 +356,18 @@ function result(ctx: Ctx, type: MessageType, extra: Partial<Analysis> = {}): Ana
     txn: null,
     reminder: null,
     balance: null,
+    parsedBy: 'generic',
+    confidence: type === 'unknown' ? 'low' : 'medium',
+    reason: type === 'unknown' ? 'type unknown' : null,
     ...extra,
   };
+}
+
+/** Rules first; the model may switch between soft types. Records when the model made the call. */
+function decide(ctx: Ctx, fallback: MessageType, minConfidence: number): Analysis {
+  const type = modelOr(ctx, fallback, minConfidence);
+  if (type !== fallback) return result(ctx, type, { parsedBy: 'model', confidence: 'low', reason: 'type chosen by the model' });
+  return result(ctx, type);
 }
 
 function modelOr(ctx: Ctx, fallback: MessageType, minConfidence: number): MessageType {
@@ -199,7 +387,12 @@ function modelOr(ctx: Ctx, fallback: MessageType, minConfidence: number): Messag
 
 // ---------------------------------------------------------------- analyze
 
-export function analyze(sms: RawSms, overrides?: CategoryOverrides): Analysis {
+export interface AnalyzeOptions {
+  /** false: skip issuer templates (tests and evaluation of the generic extractor) */
+  templates?: boolean;
+}
+
+export function analyze(sms: RawSms, overrides?: CategoryOverrides, opts: AnalyzeOptions = {}): Analysis {
   const sender = parseSender(sms.address ?? '');
   const issuer = issuerFromSender(sender);
   const known = issuer ? null : knownSender(sender);
@@ -209,12 +402,13 @@ export function analyze(sms: RawSms, overrides?: CategoryOverrides): Analysis {
   const ctx: Ctx = { sms, sender, issuer, known, senderUnknown, body, core, overrides };
 
   if (!body) return result(ctx, sender.isPhone ? 'personal' : 'unknown');
+  const high = { confidence: 'high' as const };
 
   // 1. OTP
   let otp = extractOtp(core);
   if (!otp && !/\b(?:debited|credited|spent|withdrawn)\b/i.test(core)) otp = extractOtp(body);
   if (otp && !(/\b(?:debited|credited|spent|withdrawn)\b/i.test(core) && !/\b(?:otp|one\s+time)\b/i.test(core.slice(0, 120)))) {
-    return result(ctx, 'otp', { otp });
+    return result(ctx, 'otp', { otp, ...high });
   }
 
   const url = URL_RE.test(body);
@@ -228,7 +422,7 @@ export function analyze(sms: RawSms, overrides?: CategoryOverrides): Analysis {
     if ((phish && (url || PHONE_IN_BODY_RE.test(body) || /\b(?:call|contact|whatsapp)\b/i.test(body))) || shady) return result(ctx, 'spam');
     if (loanSpam || promo >= 2 || (url && promo >= 1)) return result(ctx, 'spam');
     if (/\b(?:debited|credited)\b.{0,60}\b(?:a\/c|account)\b/i.test(body) && url) return result(ctx, 'spam');
-    return result(ctx, 'personal');
+    return result(ctx, 'personal', high);
   }
 
   // 3. scams from headers
@@ -239,15 +433,27 @@ export function analyze(sms: RawSms, overrides?: CategoryOverrides): Analysis {
   if (trustedSender && shady && phish) return result(ctx, 'spam');
 
   // 4. TRAI "-P" suffix means the sender registered the template as promotional
-  if (sender.suffix === 'P') return result(ctx, 'promotional');
+  if (sender.suffix === 'P') return result(ctx, 'promotional', high);
 
   // 5. money
   const canTransact = !!issuer || senderUnknown;
   if (canTransact) {
-    const txn = buildTxn(ctx, promo);
-    if (txn) return result(ctx, 'transaction', { txn });
+    if (opts.templates !== false) {
+      const tpl = tryTemplates(ctx);
+      if (tpl?.kind === 'txn') {
+        const m = tpl.money;
+        return result(ctx, 'transaction', { txn: m.txn, parsedBy: m.parsedBy, confidence: m.confidence, reason: m.reason });
+      }
+      if (tpl?.kind === 'balance') return result(ctx, 'service', { balance: tpl.balance, parsedBy: tpl.parsedBy, ...high });
+      if (tpl?.kind === 'declined') return result(ctx, 'service', { parsedBy: tpl.parsedBy, ...high });
+    }
+    const money = buildTxn(ctx, promo);
+    if (money) return result(ctx, 'transaction', { txn: money.txn, parsedBy: 'generic', confidence: money.confidence, reason: money.reason });
     const bal = buildBalance(ctx);
-    if (bal && !isPending(core)) return result(ctx, 'service', { balance: bal });
+    if (bal && !isPending(core)) {
+      const templated = !!issuer && TEMPLATE_ISSUERS.has(issuer.id) && opts.templates !== false;
+      return result(ctx, 'service', { balance: bal, reason: templated ? 'no template matched' : null });
+    }
   }
 
   // 6. due notices, mandates, bookings, deliveries
@@ -266,10 +472,10 @@ export function analyze(sms: RawSms, overrides?: CategoryOverrides): Analysis {
   // 7. everything else from a recognised sender is a service message; the model gets a say when unsure
   if (issuer || known) {
     const s: MessageType = SERVICE_RE.test(core) ? 'service' : promo >= 1 ? 'promotional' : 'service';
-    return result(ctx, modelOr(ctx, s, SERVICE_RE.test(core) ? 0.9 : 0.6));
+    return decide(ctx, s, SERVICE_RE.test(core) ? 0.9 : 0.6);
   }
-  if (sender.isShortCode && CHAT_RE.test(body) && !url && promo === 0) return result(ctx, modelOr(ctx, 'unknown', 0.9));
-  if (SERVICE_STRONG_RE.test(core) && promo === 0) return result(ctx, modelOr(ctx, 'service', 0.8));
-  if (promo >= 1) return result(ctx, modelOr(ctx, 'promotional', 0.8));
-  return result(ctx, modelOr(ctx, 'unknown', 0.6));
+  if (sender.isShortCode && CHAT_RE.test(body) && !url && promo === 0) return decide(ctx, 'unknown', 0.9);
+  if (SERVICE_STRONG_RE.test(core) && promo === 0) return decide(ctx, 'service', 0.8);
+  if (promo >= 1) return decide(ctx, 'promotional', 0.8);
+  return decide(ctx, 'unknown', 0.6);
 }

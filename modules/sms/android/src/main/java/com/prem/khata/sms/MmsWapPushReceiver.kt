@@ -7,7 +7,7 @@ import android.provider.Telephony
 import android.util.Log
 
 /**
- * WAP_PUSH_DELIVER for MMS. Khata does not download MMS (v1 limit), but it must not lose one
+ * WAP_PUSH_DELIVER for MMS. SMS AI does not download MMS (v1 limit), but it must not lose one
  * silently: for an M-Notification.ind it posts a notification telling the user what to do.
  */
 class MmsWapPushReceiver : BroadcastReceiver() {

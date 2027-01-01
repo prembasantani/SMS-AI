@@ -1,5 +1,5 @@
 /** Field-by-field accuracy of analyze() against generator labels. CLI: tools/eval-cli.ts */
-import { analyze, buildAccounts } from '../src/core';
+import { analyze, buildAccounts, resolveHint } from '../src/core';
 import type { Analysis, RawSms } from '../src/core';
 import type { Label } from './gen/corpus';
 
@@ -14,10 +14,24 @@ export interface Report {
   ledger: { missing: string[]; extra: string[]; wrongBalance: Array<{ key: string; want: number | null; got: number | null }>; n: number };
   /** completed transactions analyze() could not tie to an account (the app's "Needs review") */
   needsReview: Array<{ id: string; address: string; body: string; labelled: string | null }>;
+  /** of needsReview: still without an account after the final pass (issuer / kind / digits, one candidate) */
+  unassignedAfterPass: number;
+  /** labelled transactions by how they were parsed: template / generic */
+  parsedBy: { template: number; generic: number; other: number };
   msPerMessage: number;
 }
 
-export function evaluate(sms: RawSms[], labels: Record<string, Label>, expectedLedger?: Record<string, { balancePaise: number | null; availableLimitPaise: number | null }>): Report {
+export interface EvalOptions {
+  /** false: generic extractor only */
+  templates?: boolean;
+}
+
+export function evaluate(
+  sms: RawSms[],
+  labels: Record<string, Label>,
+  expectedLedger?: Record<string, { balancePaise: number | null; availableLimitPaise: number | null }>,
+  opts: EvalOptions = {},
+): Report {
   const fields: Record<string, FieldScore> = {};
   const errors: Report['errors'] = {};
   const confusion: Report['confusion'] = {};
@@ -28,7 +42,7 @@ export function evaluate(sms: RawSms[], labels: Record<string, Label>, expectedL
     else (errors[f] ??= []).push({ id: m.id, address: m.address, body: m.body, want, got });
   };
   const t0 = performance.now();
-  const results: Analysis[] = sms.map((m) => analyze(m));
+  const results: Analysis[] = sms.map((m) => analyze(m, undefined, { templates: opts.templates !== false }));
   const ms = (performance.now() - t0) / Math.max(1, sms.length);
 
   sms.forEach((m, i) => {
@@ -75,6 +89,23 @@ export function evaluate(sms: RawSms[], labels: Record<string, Label>, expectedL
     const t = results[i].txn;
     if (t && !t.account && !labels[m.id]?.duplicateOf) needsReview.push({ id: m.id, address: m.address, body: m.body, labelled: labels[m.id]?.txn?.accountKey ?? null });
   });
+  const parsedBy = { template: 0, generic: 0, other: 0 };
+  sms.forEach((m, i) => {
+    if (!labels[m.id]?.txn) return;
+    const p = results[i].parsedBy ?? '';
+    if (p.startsWith('template:')) parsedBy.template++;
+    else if (p === 'generic') parsedBy.generic++;
+    else parsedBy.other++;
+  });
+  const known = new Set<string>();
+  results.forEach((r) => {
+    if (r.txn?.account) known.add(r.txn.account.key);
+    if (r.balance) known.add(r.balance.account.key);
+  });
+  const unassignedAfterPass = needsReview.filter((n) => {
+    const t = results[sms.findIndex((m) => m.id === n.id)].txn!;
+    return !resolveHint(t.accountHint ?? null, [...known], new Map()).key;
+  }).length;
   const ledger: Report['ledger'] = { missing: [], extra: [], wrongBalance: [], n: 0 };
   if (expectedLedger) {
     const accs = buildAccounts(sms.map((m, i) => ({ analysis: results[i], date: m.date })));
@@ -95,7 +126,7 @@ export function evaluate(sms: RawSms[], labels: Record<string, Label>, expectedL
     }
     for (const a of accs) if (!(a.ref.key in expectedLedger) && !a.aliases.some((x) => x in expectedLedger)) ledger.extra.push(a.ref.key);
   }
-  return { fields, confusion, errors, ledger, needsReview, msPerMessage: ms };
+  return { fields, confusion, errors, ledger, needsReview, unassignedAfterPass, parsedBy, msPerMessage: ms };
 }
 
 export function pct(s: FieldScore): string {

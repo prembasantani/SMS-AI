@@ -42,7 +42,29 @@ export interface ParsedTxn {
   balancePaise: number | null; // available balance stated in the SMS
   availableLimitPaise: number | null; // credit cards
   occurredAt: number;
+  /** credit cards: total (sanctioned) credit limit, when the text states it */
+  totalLimitPaise?: number | null;
+  /**
+   * What the text says about the user's own account, also when `account` is null: issuer id (or
+   * `hdr:<HEADER>` for an unregistered sender), kind word and the masked digits. Learned account mappings
+   * (src/db) are keyed by it.
+   */
+  accountHint?: AccountHint | null;
+  /** why `account` is null ("card type unclear", "no account number", ...) */
+  unresolvedReason?: string | null;
 }
+
+export type AccountHintKind = 'bank' | 'credit_card' | 'debit_card' | 'wallet' | 'card' | 'account';
+
+export interface AccountHint {
+  issuerId: string;
+  kind: AccountHintKind;
+  last: string;
+}
+
+/** How a result was produced: an issuer template, the generic rules, or the naive Bayes model. */
+export type ParsedBy = `template:${string}` | 'generic' | 'model';
+export type Confidence = 'high' | 'medium' | 'low';
 
 export type ReminderKind =
   | 'card_bill' | 'utility_bill' | 'emi' | 'mandate' | 'insurance' | 'recharge'
@@ -65,6 +87,12 @@ export interface Analysis {
   reminder: ParsedReminder | null;
   /** account whose stated balance this message reports without a transaction */
   balance: { account: AccountRef; balancePaise: number } | null;
+  /** how the message was parsed (v2; always set by analyze()) */
+  parsedBy?: ParsedBy;
+  /** high: an issuer template matched and the account is known; low: unresolved, or the model decided */
+  confidence?: Confidence;
+  /** short reason for medium / low confidence, for the parser report */
+  reason?: string | null;
 }
 
 export interface Category {

@@ -4,6 +4,8 @@
  * the bank stated, never a running sum.
  */
 import type { AccountRef, Analysis, ParsedTxn } from './types';
+import { parseKey, resolveHint } from './identity';
+import { ISSUER_BY_ID } from './senders';
 
 const DUP_WINDOW_MS = 2 * 60 * 1000;
 
@@ -75,6 +77,15 @@ function unwrap(x: LedgerInput): { a: Analysis; at: number } {
   return { a: x, at: x.txn?.occurredAt ?? 0 };
 }
 
+/** AccountRef for a key ("sbicard:credit_card:5566"), or null. */
+export function refOfKey(key: string): AccountRef | null {
+  const p = parseKey(key);
+  if (!p) return null;
+  const issuerName = ISSUER_BY_ID[p.issuerId]?.name ?? p.issuerId;
+  if (p.kind === 'debit_card') return { key, issuerId: p.issuerId, issuerName, kind: 'bank', last: p.last, isDebitCard: true };
+  return { key, issuerId: p.issuerId, issuerName, kind: p.kind, last: p.last };
+}
+
 /**
  * Accounts with their latest stated balance. Pass `{ analysis, date }` so balance-only messages have a time;
  * a bare Analysis uses txn.occurredAt (0 for balance-only messages).
@@ -100,18 +111,19 @@ export function buildAccounts(inputs: LedgerInput[]): LedgerAccount[] {
   const txns: Array<ParsedTxn & { __at: number }> = [];
   for (const x of inputs) {
     const { a, at } = unwrap(x);
-    if (a.type === 'transaction' && a.txn?.account) txns.push({ ...a.txn, __at: at });
+    if (a.type === 'transaction' && a.txn) txns.push({ ...a.txn, __at: at });
     if (a.balance) setBal(touch(a.balance.account, at), a.balance.balancePaise, at);
   }
-  for (const t of dedupeTransactions(txns)) {
-    const acc = touch(t.account as AccountRef, t.__at);
+  const counted = dedupeTransactions(txns);
+  const apply = (acc: LedgerAccount, t: ParsedTxn & { __at: number }) => {
     acc.txnCount++;
     if (t.balancePaise !== null) setBal(acc, t.balancePaise, t.__at);
     if (t.availableLimitPaise !== null && (acc.limitAt === null || t.__at >= acc.limitAt)) {
       acc.availableLimitPaise = t.availableLimitPaise;
       acc.limitAt = t.__at;
     }
-  }
+  };
+  for (const t of counted) if (t.account) apply(touch(t.account, t.__at), t);
   // merge short masks into the one longer number they are a suffix of
   const all = [...map.values()];
   for (const short of all) {
@@ -119,6 +131,11 @@ export function buildAccounts(inputs: LedgerInput[]): LedgerAccount[] {
     if (last.length >= 4 || !last) continue;
     const debit = !!short.ref.isDebitCard;
     const targets = all.filter((o) => o !== short && o.ref.issuerId === issuerId && o.ref.kind === kind && !!o.ref.isDebitCard === debit && o.ref.last.length > last.length && o.ref.last.endsWith(last));
+    if (targets.length > 1) {
+      // ambiguous: the short mask could be either account, so it is neither (its transactions stay unassigned)
+      map.delete(short.ref.key);
+      continue;
+    }
     if (targets.length !== 1) continue;
     const t = targets[0];
     t.txnCount += short.txnCount;
@@ -131,6 +148,14 @@ export function buildAccounts(inputs: LedgerInput[]): LedgerAccount[] {
     }
     t.aliases.push(short.ref.key, ...short.aliases);
     map.delete(short.ref.key);
+  }
+  // final pass: a transaction without an account joins the one account its issuer / kind / digits allow
+  const keys = [...map.keys()];
+  for (const t of counted) {
+    if (t.account || !t.accountHint) continue;
+    const r = resolveHint(t.accountHint, keys, new Map());
+    const acc = r.key ? map.get(r.key) : undefined;
+    if (acc) apply(acc, t);
   }
   return [...map.values()].sort((x, y) => x.ref.issuerName.localeCompare(y.ref.issuerName) || x.ref.kind.localeCompare(y.ref.kind) || x.ref.last.localeCompare(y.ref.last));
 }

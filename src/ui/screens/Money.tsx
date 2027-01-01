@@ -1,23 +1,27 @@
 import { useNavigation } from '@react-navigation/native';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { isDebitCardKey } from '../../core/accounts';
 import { useLive } from '../../db/events';
 import { CASH_ACCOUNT_KEY, monthRange, spendByAccount, summarize } from '../../db/ledger';
-import { latestTxnAt, ledgerBetween, listAccounts, needsReviewCount, type AccountRow } from '../../db/repo';
+import { latestTxnAt, ledgerBetween, listAccounts } from '../../db/repo';
 import { AccountCard } from '../AccountCard';
-import { categoryOf, CategoryIcon, Empty, IconButton, Ionicons, ProgressBar, SectionTitle, TopBar } from '../components';
+import { BalanceSheet, LinkSheet } from '../AccountSheets';
+import { categoryOf, CategoryIcon, Empty, IconButton, Ionicons, ProgressBar, SectionTitle, TopBar, useCardStyle } from '../components';
+import { accountBalances, unassignedCount, type AccountRowV2 } from '../data';
 import { formatPaise, monthLabel } from '../format';
+import { EnterView, PressableScale } from '../motion';
 import { SyncBanner } from '../SyncBanner';
 import { useTheme } from '../theme';
 
 export function MonthSwitcher({ offset, setOffset, testID }: { offset: number; setOffset: (n: number) => void; testID?: string }) {
-  const { colors } = useTheme();
+  const { colors, fonts } = useTheme();
   const range = monthRange(Date.now(), offset);
   return (
     <View style={styles.month} testID={testID}>
       <IconButton icon="chevron-back" label="Previous month" onPress={() => setOffset(offset - 1)} testID={`${testID}-prev`} />
-      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15, minWidth: 130, textAlign: 'center' }} accessibilityLiveRegion="polite">
+      <Text style={[fonts.heading, { color: colors.text, fontSize: 15, minWidth: 140, textAlign: 'center', letterSpacing: 0 }]} accessibilityLiveRegion="polite">
         {monthLabel(range.start)}
       </Text>
       <IconButton icon="chevron-forward" label="Next month" onPress={() => setOffset(offset + 1)} disabled={offset >= 0} testID={`${testID}-next`} />
@@ -25,15 +29,40 @@ export function MonthSwitcher({ offset, setOffset, testID }: { offset: number; s
   );
 }
 
+/** Quiet row at the end of the accounts: transactions no account could be picked for. */
+function UnassignedRow({ count, onPress }: { count: number; onPress: () => void }) {
+  const { colors } = useTheme();
+  const card = useCardStyle();
+  return (
+    <PressableScale
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Unassigned: ${count} transactions without an account. Opens the list`}
+      testID="unassigned"
+      style={[styles.quiet, card, { backgroundColor: colors.bg, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, elevation: 0, shadowOpacity: 0 }]}
+    >
+      <Ionicons name="file-tray-outline" size={20} color={colors.textMuted} />
+      <Text style={{ color: colors.textMuted, marginLeft: 10, flex: 1 }}>
+        Unassigned <Text style={{ color: colors.text }}>· {count}</Text>
+      </Text>
+      <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+    </PressableScale>
+  );
+}
+
 export function MoneyScreen() {
   const nav = useNavigation();
-  const { colors } = useTheme();
+  const { colors, fonts, radii } = useTheme();
+  const cardStyle = useCardStyle();
   const [offset, setOffset] = useState(0);
+  const [balanceFor, setBalanceFor] = useState<AccountRowV2 | null>(null);
+  const [linkFor, setLinkFor] = useState<AccountRowV2 | null>(null);
   const range = monthRange(Date.now(), offset);
 
-  const { data: accounts } = useLive(listAccounts, [], ['money']);
+  const { data: accounts } = useLive(() => listAccounts() as Promise<AccountRowV2[]>, [], ['money']);
+  const { data: balances } = useLive(() => accountBalances(), [], ['money', 'settings']);
   const { data: ledger } = useLive(() => ledgerBetween(range.start, range.end), [range.start], ['money']);
-  const { data: reviewCount } = useLive(needsReviewCount, [], ['money']);
+  const { data: unassigned } = useLive(unassignedCount, [], ['money']);
 
   // Open on the latest month with activity when the current month has none (e.g. early in a month, or sample data).
   const pickedStart = useRef(false);
@@ -54,53 +83,52 @@ export function MoneyScreen() {
   const perAccount = useMemo(() => spendByAccount(ledger ?? [], range), [ledger, range.start]); // eslint-disable-line react-hooks/exhaustive-deps
   const cashSpent = perAccount.get(CASH_ACCOUNT_KEY) ?? 0;
 
-  const groups: { title: string; items: AccountRow[] }[] = [
-    { title: 'Bank accounts', items: (accounts ?? []).filter((a) => a.kind === 'bank') },
-    { title: 'Wallets', items: (accounts ?? []).filter((a) => a.kind === 'wallet') },
-    { title: 'Credit cards', items: (accounts ?? []).filter((a) => a.kind === 'credit_card') },
+  const all = accounts ?? [];
+  const banks = all.filter((a) => a.kind === 'bank' && !isDebitCardKey(a.key));
+  const bankKeys = new Set(banks.map((b) => b.key));
+  const debitCards = all.filter((a) => isDebitCardKey(a.key));
+  // debit cards linked to a known bank account nest under it; the rest stand alone
+  const nested = new Map<string, AccountRowV2[]>();
+  for (const c of debitCards) if (c.linkedTo && bankKeys.has(c.linkedTo)) nested.set(c.linkedTo, [...(nested.get(c.linkedTo) ?? []), c]);
+  const loose = debitCards.filter((c) => !(c.linkedTo && bankKeys.has(c.linkedTo)));
+
+  const groups: { title: string; items: AccountRowV2[] }[] = [
+    { title: 'Bank accounts', items: [...banks, ...loose] },
+    { title: 'Credit cards', items: all.filter((a) => a.kind === 'credit_card') },
+    { title: 'Wallets', items: all.filter((a) => a.kind === 'wallet') },
   ];
+
+  const spent = summary.spentPaise;
+  const income = summary.incomePaise;
+  const ratio = spent + income > 0 ? spent / (spent + income) : 0;
+  let enterIndex = 0;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-money">
-      <TopBar
-        title="Money"
-        right={<IconButton icon="add-circle-outline" label="Add cash entry" onPress={() => nav.navigate('Cash')} testID="add-cash" />}
-      />
+      <TopBar title="Money" right={<IconButton icon="add-circle-outline" label="Add cash entry" onPress={() => nav.navigate('Cash')} testID="add-cash" />} />
       <SyncBanner />
-      <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
         <MonthSwitcher offset={offset} setOffset={setOffset} testID="money-month" />
-        <View style={[styles.summary, { backgroundColor: colors.surface }]} testID="money-summary">
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.textMuted, fontSize: 12 }}>Spent</Text>
-            <Text style={[styles.big, { color: colors.danger }]} testID="money-spent">{formatPaise(summary.spentPaise)}</Text>
-          </View>
-          <View style={{ flex: 1, alignItems: 'flex-end' }}>
-            <Text style={{ color: colors.textMuted, fontSize: 12 }}>Received</Text>
-            <Text style={[styles.big, { color: colors.success }]} testID="money-income">{formatPaise(summary.incomePaise)}</Text>
-          </View>
-        </View>
-        {summary.cashWithdrawnPaise > 0 ? (
-          <Text style={{ color: colors.textMuted, fontSize: 12, marginHorizontal: 16, marginTop: 6 }}>
-            Cash withdrawn {formatPaise(summary.cashWithdrawnPaise)} (not counted as spend; add cash spends as cash entries)
+        <EnterView style={[styles.hero, { backgroundColor: colors.accent, borderRadius: radii.card + 4 }]} testID="money-summary">
+          <Text style={[styles.heroLabel, { color: colors.onAccent }]}>Spent in {monthLabel(range.start).split(' ')[0]}</Text>
+          <Text style={[fonts.display, styles.heroBig, { color: colors.onAccent }]} testID="money-spent">
+            {formatPaise(spent, { decimals: false })}
           </Text>
-        ) : null}
-
-        {reviewCount ? (
-          <Pressable
-            onPress={() => nav.navigate('NeedsReview')}
-            accessibilityRole="button"
-            accessibilityLabel={`Needs review: ${reviewCount} transactions without an account`}
-            testID="needs-review"
-            style={({ pressed }) => [styles.review, { backgroundColor: `${colors.warning}22`, opacity: pressed ? 0.8 : 1 }]}
-          >
-            <Ionicons name="help-buoy-outline" size={22} color={colors.warning} />
-            <View style={{ flex: 1, marginLeft: 10 }}>
-              <Text style={{ color: colors.text, fontWeight: '700' }}>Needs review · {reviewCount}</Text>
-              <Text style={{ color: colors.textMuted, fontSize: 12 }}>Transactions that could not be tied to an account</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
-          </Pressable>
-        ) : null}
+          <View style={[styles.split, { backgroundColor: `${colors.onAccent}33` }]}>
+            <View style={{ width: `${Math.round(ratio * 100)}%`, backgroundColor: colors.onAccent, borderRadius: 3 }} />
+          </View>
+          <View style={{ flexDirection: 'row', marginTop: 10 }}>
+            <Text style={{ color: colors.onAccent, opacity: 0.85, flex: 1, fontSize: 13 }}>Received</Text>
+            <Text style={[fonts.heading, { color: colors.onAccent, fontSize: 15, letterSpacing: 0 }]} testID="money-income">
+              {formatPaise(income, { decimals: false })}
+            </Text>
+          </View>
+          {summary.cashWithdrawnPaise > 0 ? (
+            <Text style={{ color: colors.onAccent, opacity: 0.8, fontSize: 12, marginTop: 6 }}>
+              Cash withdrawn {formatPaise(summary.cashWithdrawnPaise, { decimals: false })}, not counted as spend
+            </Text>
+          ) : null}
+        </EnterView>
 
         {accounts && accounts.length === 0 ? (
           <Empty icon="wallet-outline" title="No accounts yet" body="Accounts appear from bank, card and wallet messages once they are imported." />
@@ -111,69 +139,86 @@ export function MoneyScreen() {
             <View key={g.title}>
               <SectionTitle>{g.title}</SectionTitle>
               {g.items.map((a) => (
-                <AccountCard key={a.key} a={a} spentPaise={perAccount.get(a.key)} onPress={() => nav.navigate('Statement', { accountKey: a.key })} />
+                <EnterView key={a.key} index={enterIndex++}>
+                  <AccountCard
+                    a={a}
+                    balance={balances?.get(a.key)}
+                    cards={nested.get(a.key)}
+                    onPress={() => nav.navigate('Statement', { accountKey: a.key })}
+                    onSetBalance={() => setBalanceFor(a)}
+                    onLink={setLinkFor}
+                  />
+                </EnterView>
               ))}
             </View>
           ) : null,
         )}
 
         <SectionTitle>Cash</SectionTitle>
-        <Pressable
+        <PressableScale
           onPress={() => nav.navigate('Statement', { accountKey: CASH_ACCOUNT_KEY })}
           accessibilityRole="button"
           accessibilityLabel={`Cash entries. Spent ${formatPaise(cashSpent)} this month`}
           testID="account-cash"
-          style={({ pressed }) => [styles.cash, { backgroundColor: colors.surface, borderColor: colors.border, opacity: pressed ? 0.85 : 1 }]}
+          style={[styles.cash, cardStyle]}
         >
-          <CategoryIcon id="cash_withdrawal" size={36} />
+          <CategoryIcon id="cash_withdrawal" size={40} />
           <View style={{ flex: 1, marginLeft: 12 }}>
-            <Text style={{ color: colors.text, fontWeight: '700' }}>Cash</Text>
-            <Text style={{ color: colors.textMuted, fontSize: 12 }}>Entered by you · spent {formatPaise(cashSpent)} this month</Text>
+            <Text style={[fonts.heading, { color: colors.text, fontSize: 16, letterSpacing: 0 }]}>Cash</Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>Entered by you · spent {formatPaise(cashSpent, { decimals: false })} this month</Text>
           </View>
-          <IconButton icon="add" label="Add cash entry" onPress={() => nav.navigate('Cash')} testID="add-cash-inline" />
-        </Pressable>
+          <IconButton icon="add" label="Add cash entry" onPress={() => nav.navigate('Cash')} testID="add-cash-inline" color={colors.primary} />
+        </PressableScale>
+
+        {unassigned ? <UnassignedRow count={unassigned} onPress={() => nav.navigate('NeedsReview')} /> : null}
 
         <SectionTitle>Spending by category</SectionTitle>
         {summary.byCategory.length === 0 ? (
           <Text style={{ color: colors.textMuted, marginHorizontal: 16 }}>No spending in {monthLabel(range.start)}.</Text>
         ) : (
-          <View style={[styles.cats, { backgroundColor: colors.surface }]}>
+          <View style={[styles.cats, cardStyle]}>
             {summary.byCategory.map((c) => {
               const cat = categoryOf(c.categoryId);
-              const share = summary.spentPaise > 0 ? c.paise / summary.spentPaise : 0;
+              const share = spent > 0 ? c.paise / spent : 0;
               return (
-                <Pressable
+                <PressableScale
                   key={c.categoryId}
                   onPress={() => nav.navigate('Category', { categoryId: c.categoryId, monthStart: range.start })}
                   accessibilityRole="button"
                   accessibilityLabel={`${cat.name}: ${formatPaise(c.paise)}, ${Math.round(share * 100)} percent, ${c.count} transactions`}
                   testID={`category-${c.categoryId}`}
-                  style={({ pressed }) => [styles.catRow, pressed && { backgroundColor: colors.surfaceAlt }]}
+                  scaleTo={0.985}
+                  pressedStyle={{ backgroundColor: colors.surfaceAlt }}
+                  style={styles.catRow}
                 >
-                  <CategoryIcon id={c.categoryId} size={36} />
+                  <CategoryIcon id={c.categoryId} size={38} />
                   <View style={{ flex: 1, marginLeft: 12 }}>
-                    <View style={{ flexDirection: 'row', marginBottom: 6 }}>
+                    <View style={{ flexDirection: 'row', marginBottom: 7 }}>
                       <Text style={{ flex: 1, color: colors.text, fontWeight: '600' }}>{cat.name}</Text>
-                      <Text style={{ color: colors.text, fontWeight: '700' }}>{formatPaise(c.paise, { decimals: false })}</Text>
+                      <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(c.paise, { decimals: false })}</Text>
                     </View>
-                    <ProgressBar ratio={share} color={cat.color} />
+                    <ProgressBar ratio={share} color={cat.color} height={6} />
                   </View>
-                </Pressable>
+                </PressableScale>
               );
             })}
           </View>
         )}
       </ScrollView>
+      <BalanceSheet account={balanceFor} balance={balanceFor ? balances?.get(balanceFor.key) : undefined} onClose={() => setBalanceFor(null)} />
+      <LinkSheet card={linkFor} banks={banks} onClose={() => setLinkFor(null)} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   month: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 4 },
-  summary: { flexDirection: 'row', marginHorizontal: 12, padding: 16, borderRadius: 10 },
-  big: { fontSize: 22, fontWeight: '800', marginTop: 2 },
-  review: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginTop: 12, padding: 12, borderRadius: 10, minHeight: 56 },
-  cash: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, paddingLeft: 14, paddingVertical: 8, borderRadius: 6, borderWidth: StyleSheet.hairlineWidth },
-  cats: { marginHorizontal: 12, borderRadius: 10, paddingVertical: 4 },
-  catRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, minHeight: 56 },
+  hero: { marginHorizontal: 12, padding: 18 },
+  heroLabel: { fontSize: 13, opacity: 0.85, fontWeight: '600' },
+  heroBig: { fontSize: 36, marginTop: 2 },
+  split: { height: 6, borderRadius: 3, marginTop: 14, overflow: 'hidden', flexDirection: 'row' },
+  quiet: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginTop: 12, paddingHorizontal: 14, minHeight: 52 },
+  cash: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, paddingLeft: 14, paddingVertical: 10 },
+  cats: { marginHorizontal: 12, paddingVertical: 4, overflow: 'hidden' },
+  catRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, minHeight: 58 },
 });

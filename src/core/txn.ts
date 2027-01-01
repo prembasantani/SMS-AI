@@ -51,6 +51,16 @@ function cleanName(raw: string): string | null {
   return s;
 }
 
+/** Cleans a merchant / payee captured by a template. Null when nothing usable is left. */
+export function cleanCounterparty(raw: string): string | null {
+  let s = raw.replace(/^(?:vpa|upi)\s+/i, '').replace(/^[A-Z]{2,4}\*(?=\S)/, '').replace(/\*/g, ' ').replace(/\s+/g, ' ').trim();
+  s = s.replace(/[\s.,;:(\-*/]+$/g, '');
+  if (!s) return null;
+  if (s.includes('@')) return /^[a-z0-9._-]+@[a-z][a-z0-9]+$/i.test(s) ? s.toLowerCase() : null;
+  const n = cleanName(s);
+  return n ? display(n) : null;
+}
+
 function display(name: string): string {
   if (name.includes('@')) return name.toLowerCase();
   return /[a-z]/.test(name) ? name : titleCase(name);
@@ -143,6 +153,13 @@ export function extractCounterparty(text: string, direction: Direction): Counter
     if (name && /^(?:txn|transaction|purchase|payment|bill|order|transfer|subscription|autopay|mandate|emi)\b/i.test(name)) name = null;
   }
   if (name && /\bself\b/i.test(name)) name = null;
+  // NSDL Payments Bank / Jupiter style "debited ... for linked <vpa>": a payment to a person's UPI id
+  if (vpa && /\bfor\s+linked\s+\S*@/i.test(text)) {
+    personHint = true;
+    if (name && name.toLowerCase().includes('@')) name = null;
+  }
+  // a VPA is shown only when no name was found
+  if (name && vpa && name.toLowerCase().includes(vpa)) name = null;
   return { name: name ? display(name) : vpa, vpa, personHint, merchantHint };
 }
 
@@ -151,9 +168,13 @@ export interface TxnCore {
   amountPaise: number;
   balancePaise: number | null;
   availableLimitPaise: number | null;
+  totalLimitPaise: number | null;
   reference: string | null;
   verbIndex: number;
 }
+
+/** "Total credit limit", "Sanctioned limit", "Credit limit" (not available) */
+export const TOTAL_LIMIT_BEFORE_RE = /\b(?:total|sanctioned|overall)\s+(?:credit\s+)?(?:card\s+)?(?:limit|lmt)\b[^\d]{0,14}$|(?<!avl\.?\s|available\s|avail\.?\s)\bcredit\s+limit\s*(?:is|of|:)?\s*(?:rs\.?|inr|₹)?\s*:?\s*$/i;
 
 function firstIndex(re: RegExp, text: string): number {
   const m = re.exec(text);
@@ -188,7 +209,9 @@ export function parseTxnCore(text: string, cardPaymentWording: boolean): TxnCore
   }
   if (!amountPaise) return null;
   const bal = amounts.find((a) => a.role === 'balance');
-  const lim = amounts.find((a) => a.role === 'limit');
+  const isTotal = (a: AmountHit) => TOTAL_LIMIT_BEFORE_RE.test(text.slice(Math.max(0, a.index - 40), a.index));
+  const lim = amounts.find((a) => a.role === 'limit' && !isTotal(a));
+  const total = amounts.find((a) => a.role === 'limit' && isTotal(a));
   let reference: string | null = null;
   for (const re of REF_RES) {
     const m = re.exec(text);
@@ -202,6 +225,7 @@ export function parseTxnCore(text: string, cardPaymentWording: boolean): TxnCore
     amountPaise,
     balancePaise: bal ? bal.paise : null,
     availableLimitPaise: lim ? lim.paise : null,
+    totalLimitPaise: total ? total.paise : null,
     reference,
     verbIndex,
   };

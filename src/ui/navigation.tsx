@@ -1,11 +1,13 @@
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import React from 'react';
+import React, { useState } from 'react';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useLive } from '../db/events';
-import { needsReviewCount, upcomingReminderCount } from '../db/repo';
-import { Ionicons } from './components';
+import { upcomingReminderCount } from '../db/repo';
+import { Ionicons, type IconName } from './components';
+import { useSpringValue } from './motion';
 import type { RootStackParamList, TabParamList } from './navTypes';
 import { BlockedScreen } from './screens/Blocked';
 import { BudgetsScreen } from './screens/Budgets';
@@ -14,7 +16,6 @@ import { ComposeScreen } from './screens/Compose';
 import { MessagesScreen } from './screens/Messages';
 import { MoneyScreen } from './screens/Money';
 import { CategoryScreen, NeedsReviewScreen, StatementScreen } from './screens/MoneyDetail';
-import { OnboardingScreen } from './screens/Onboarding';
 import { RemindersScreen } from './screens/Reminders';
 import { SearchScreen } from './screens/Search';
 import { SettingsScreen } from './screens/Settings';
@@ -24,95 +25,139 @@ import { useTheme } from './theme';
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const Tab = createBottomTabNavigator<TabParamList>();
 
-function Tabs() {
+const TAB_ICONS: Record<keyof TabParamList, [IconName, IconName]> = {
+  Messages: ['chatbubbles', 'chatbubbles-outline'],
+  Money: ['wallet', 'wallet-outline'],
+  Reminders: ['notifications', 'notifications-outline'],
+  Budgets: ['pie-chart', 'pie-chart-outline'],
+};
+
+/** Bottom bar with a pill that slides to the selected tab. */
+function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
-  const { colors } = useTheme();
+  const { colors, reduceMotion, deco, fonts } = useTheme();
+  const [width, setWidth] = useState(0);
+  const n = state.routes.length;
+  const tabW = width / Math.max(1, n);
+  const x = useSpringValue(state.index * tabW, { reduce: reduceMotion || width === 0, damping: 18, stiffness: 220 });
+  const pillW = 64;
+  return (
+    <View
+      style={[styles.bar, { backgroundColor: colors.tabBar, borderTopColor: colors.border, paddingBottom: insets.bottom }]}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      accessibilityRole="tablist"
+    >
+      {width > 0 ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.pill,
+            {
+              width: pillW,
+              left: (tabW - pillW) / 2,
+              backgroundColor: colors.primarySoft,
+              borderRadius: deco.tabIndicator === 'pill' ? 16 : 10,
+              transform: [{ translateX: x }],
+            },
+          ]}
+        />
+      ) : null}
+      {state.routes.map((route, i) => {
+        const { options } = descriptors[route.key];
+        const focused = state.index === i;
+        const name = route.name as keyof TabParamList;
+        const badge = options.tabBarBadge;
+        const onPress = () => {
+          const ev = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+          if (!focused && !ev.defaultPrevented) navigation.navigate(route.name, route.params);
+        };
+        return (
+          <Pressable
+            key={route.key}
+            onPress={onPress}
+            onLongPress={() => navigation.emit({ type: 'tabLongPress', target: route.key })}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: focused }}
+            accessibilityLabel={options.tabBarAccessibilityLabel ?? name}
+            testID={options.tabBarButtonTestID}
+            style={styles.tab}
+          >
+            <View style={styles.iconWrap}>
+              <Ionicons name={TAB_ICONS[name][focused ? 0 : 1]} size={23} color={focused ? colors.primary : colors.textMuted} />
+              {badge != null ? (
+                <View style={[styles.badge, { backgroundColor: colors.accent, borderColor: colors.tabBar }]}>
+                  <Text style={{ color: colors.onAccent, fontSize: 10, fontWeight: '800' }}>{badge}</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={[focused ? fonts.heading : null, styles.label, { color: focused ? colors.text : colors.textMuted, letterSpacing: 0 }]} numberOfLines={1}>
+              {name}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function Tabs() {
+  const { reduceMotion } = useTheme();
   const { data: reminders } = useLive(upcomingReminderCount, [], ['reminders']);
-  const { data: review } = useLive(needsReviewCount, [], ['money']);
   return (
     <Tab.Navigator
       backBehavior="firstRoute"
-      screenOptions={{
-        headerShown: false,
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.textMuted,
-        // The default 48px bar squeezes the label to 10px and clips it; 64px fits icon + label, plus the system inset.
-        tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border, height: 64 + insets.bottom, paddingBottom: insets.bottom },
-        tabBarHideOnKeyboard: true,
-        tabBarLabelStyle: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
-        tabBarBadgeStyle: { backgroundColor: colors.danger, color: '#fff', fontSize: 10 },
-      }}
+      tabBar={(p) => <AppTabBar {...p} />}
+      screenOptions={{ headerShown: false, tabBarHideOnKeyboard: true, animation: reduceMotion ? 'none' : 'shift' }}
     >
-      <Tab.Screen
-        name="Messages"
-        component={MessagesScreen}
-        options={{
-          tabBarIcon: ({ color, size, focused }) => <Ionicons name={focused ? 'chatbubbles' : 'chatbubbles-outline'} color={color} size={size} />,
-          tabBarButtonTestID: 'tabbar-messages',
-          tabBarAccessibilityLabel: 'Messages',
-        }}
-      />
-      <Tab.Screen
-        name="Money"
-        component={MoneyScreen}
-        options={{
-          tabBarIcon: ({ color, size, focused }) => <Ionicons name={focused ? 'wallet' : 'wallet-outline'} color={color} size={size} />,
-          tabBarBadge: review ? review : undefined,
-          tabBarButtonTestID: 'tabbar-money',
-          tabBarAccessibilityLabel: review ? `Money, ${review} need review` : 'Money',
-        }}
-      />
+      <Tab.Screen name="Messages" component={MessagesScreen} options={{ tabBarButtonTestID: 'tabbar-messages', tabBarAccessibilityLabel: 'Messages' }} />
+      <Tab.Screen name="Money" component={MoneyScreen} options={{ tabBarButtonTestID: 'tabbar-money', tabBarAccessibilityLabel: 'Money' }} />
       <Tab.Screen
         name="Reminders"
         component={RemindersScreen}
         options={{
-          tabBarIcon: ({ color, size, focused }) => <Ionicons name={focused ? 'notifications' : 'notifications-outline'} color={color} size={size} />,
           tabBarBadge: reminders ? reminders : undefined,
           tabBarButtonTestID: 'tabbar-reminders',
           tabBarAccessibilityLabel: reminders ? `Reminders, ${reminders} upcoming` : 'Reminders',
         }}
       />
-      <Tab.Screen
-        name="Budgets"
-        component={BudgetsScreen}
-        options={{
-          tabBarIcon: ({ color, size, focused }) => <Ionicons name={focused ? 'pie-chart' : 'pie-chart-outline'} color={color} size={size} />,
-          tabBarButtonTestID: 'tabbar-budgets',
-          tabBarAccessibilityLabel: 'Budgets',
-        }}
-      />
+      <Tab.Screen name="Budgets" component={BudgetsScreen} options={{ tabBarButtonTestID: 'tabbar-budgets', tabBarAccessibilityLabel: 'Budgets' }} />
     </Tab.Navigator>
   );
 }
 
-export function RootNavigator({ onboarded }: { onboarded: boolean }) {
-  const { colors } = useTheme();
+export function RootNavigator() {
+  const { colors, reduceMotion, fonts } = useTheme();
   return (
     <Stack.Navigator
       screenOptions={{
-        headerStyle: { backgroundColor: colors.surface },
-        headerTintColor: colors.text,
-        headerTitleStyle: { fontWeight: '600' },
+        headerStyle: { backgroundColor: colors.header },
+        headerTintColor: colors.onHeader,
+        headerTitleStyle: { fontFamily: fonts.heading.fontFamily, fontWeight: fonts.heading.fontFamily ? 'normal' : '700' },
+        headerShadowVisible: false,
         contentStyle: { backgroundColor: colors.bg },
         headerBackButtonDisplayMode: 'minimal',
+        animation: reduceMotion ? 'none' : 'slide_from_right',
       }}
     >
-      {onboarded ? (
-        <>
-          <Stack.Screen name="Tabs" component={Tabs} options={{ headerShown: false }} />
-          <Stack.Screen name="Thread" component={ThreadScreen} options={{ title: '' }} />
-          <Stack.Screen name="Compose" component={ComposeScreen} options={{ title: 'New message' }} />
-          <Stack.Screen name="Search" component={SearchScreen} options={{ headerShown: false }} />
-          <Stack.Screen name="Statement" component={StatementScreen} options={{ title: 'Statement' }} />
-          <Stack.Screen name="Category" component={CategoryScreen} options={{ title: '' }} />
-          <Stack.Screen name="NeedsReview" component={NeedsReviewScreen} options={{ title: 'Needs review' }} />
-          <Stack.Screen name="Cash" component={CashScreen} options={{ title: 'Cash entry' }} />
-          <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
-          <Stack.Screen name="Blocked" component={BlockedScreen} options={{ title: 'Blocked senders' }} />
-        </>
-      ) : (
-        <Stack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false }} />
-      )}
+      <Stack.Screen name="Tabs" component={Tabs} options={{ headerShown: false }} />
+      <Stack.Screen name="Thread" component={ThreadScreen} options={{ title: '' }} />
+      <Stack.Screen name="Compose" component={ComposeScreen} options={{ title: 'New message', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />
+      <Stack.Screen name="Search" component={SearchScreen} options={{ headerShown: false, animation: reduceMotion ? 'none' : 'fade' }} />
+      <Stack.Screen name="Statement" component={StatementScreen} options={{ title: 'Statement' }} />
+      <Stack.Screen name="Category" component={CategoryScreen} options={{ title: '' }} />
+      <Stack.Screen name="NeedsReview" component={NeedsReviewScreen} options={{ title: 'Unassigned' }} />
+      <Stack.Screen name="Cash" component={CashScreen} options={{ title: 'Cash entry', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />
+      <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+      <Stack.Screen name="Blocked" component={BlockedScreen} options={{ title: 'Blocked senders' }} />
     </Stack.Navigator>
   );
 }
+
+const styles = StyleSheet.create({
+  bar: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth },
+  pill: { position: 'absolute', top: 8, height: 32 },
+  tab: { flex: 1, alignItems: 'center', paddingTop: 8, paddingBottom: 8, minHeight: 64 },
+  iconWrap: { height: 32, width: 64, alignItems: 'center', justifyContent: 'center' },
+  badge: { position: 'absolute', top: 0, right: 10, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
+  label: { fontSize: 12, marginTop: 2 },
+});

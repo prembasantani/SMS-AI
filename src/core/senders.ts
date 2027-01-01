@@ -47,6 +47,8 @@ export interface Issuer {
   body: RegExp;
   /** UPI / payment app without own accounts in most messages (PhonePe): bank a/c in body belongs to the bank */
   upiApp?: boolean;
+  /** how the issuer prints the user's number, for template writers ("XX1234", "XX123" = 3 digits) */
+  mask?: string;
 }
 
 const b = (re: string) => new RegExp(re, 'i');
@@ -116,6 +118,7 @@ export const ISSUERS: Issuer[] = [
   { id: 'mobikwik', name: 'MobiKwik', kinds: ['wallet'], headers: ['MOBIKW', 'MBKWIK', 'MBIKWK'], body: b('\\bmobikwik\\b') },
   { id: 'freecharge', name: 'Freecharge', kinds: ['wallet'], headers: ['FCHRGE', 'FRCHRG', 'FREECH'], body: b('\\bfreecharge\\b') },
   { id: 'airtelpb', name: 'Airtel Payments Bank', kinds: ['bank', 'wallet'], headers: ['AIRBNK', 'AIRPBK', 'APBSMS'], body: b('\\bairtel payments bank\\b') },
+  { id: 'nsdlpb', name: 'NSDL Payments Bank', kinds: ['bank'], headers: ['NSDLPB', 'NSDLPY'], body: b('\\bnsdl\\s*payments?\\s*bank\\b|\\bNSDLPB\\b') },
   { id: 'jiopb', name: 'Jio Payments Bank', kinds: ['bank'], headers: ['JIOPBK', 'JIOPB'], body: b('\\bjio payments bank\\b') },
   { id: 'olamoney', name: 'Ola Money', kinds: ['wallet'], headers: ['OLAMNY', 'OLAMON'], body: b('\\bola money\\b') },
 ];
@@ -232,6 +235,33 @@ export const KNOWN_SENDERS: KnownSender[] = [
   { name: 'WhatsApp', role: 'other', headers: ['WHATSP', 'WAOTP'] },
   { name: 'Uber Eats', role: 'food', headers: ['UBEREA'] },
 ];
+
+/** Masking styles seen in each issuer's alerts. Templates (src/core/templates.ts) accept all of them. */
+const MASK_STYLES: Record<string, string> = {
+  sbi: 'X1234, XX1234, XXXXX1234; debit card X1234',
+  hdfc: '*1234, **1234, XX1234, xx1234; card 1234 or ending 1234',
+  icici: 'XX123 (3 digits) or XX1234; card XX1234, 4xxx1234',
+  axis: 'XX1234, "A/c no. XX1234", "Card no. XX1234"',
+  kotak: 'X1234, XX1234',
+  rbl: 'XXXX1234, XX1234, (1234), "ending 1234"',
+  indusind: '2XXXXXX1234, XXXX1234, XX1234',
+  yes: 'XX1234, XXXX1234',
+  idfc: 'XXXXXXX1234, "ending XX1234"',
+  au: 'XX1234',
+  federal: 'XX1234',
+  pnb: 'XX1234',
+  bob: 'XXXXXX1234, ...1234',
+  canara: 'XXX123 (3 digits)',
+  union: '*1234, XX1234',
+  nsdlpb: 'XX1234',
+  sbicard: '"ending 1234", xx1234; sometimes no digits',
+  amex: '"ending 12345" (5 digits, key keeps the last 4), ** 12345',
+  paytm: 'wallet without a number; Payments Bank a/c XX1234',
+  amazonpay: 'balance without a number',
+  phonepe: 'wallet without a number; bank a/c XX1234 belongs to the named bank',
+  mobikwik: 'wallet without a number',
+};
+for (const i of ISSUERS) if (MASK_STYLES[i.id]) i.mask = MASK_STYLES[i.id];
 
 const issuerByHeader = new Map<string, Issuer>();
 for (const i of ISSUERS) for (const h of i.headers) issuerByHeader.set(h, i);

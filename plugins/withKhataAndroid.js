@@ -1,5 +1,6 @@
 /**
- * Khata Android build settings, applied on every `expo prebuild`:
+ * SMS AI Android build settings, applied on every `expo prebuild` (file name and KHATA_* names are
+ * kept from v1 "Khata"; the package id com.prem.khata must never change):
  *
  * 1. Release signing from env vars / Gradle properties only (no secrets in the repo):
  *      KHATA_KEYSTORE_FILE (absolute path), KHATA_KEYSTORE_PASSWORD, KHATA_KEY_ALIAS, KHATA_KEY_PASSWORD
@@ -11,6 +12,10 @@
  *    for an emulator build) and compressed native libs (extractNativeLibs=true), the most
  *    compatible packaging for sideloading on older/OEM phones.
  * 4. Release manifest removes android.permission.INTERNET (offline app). Debug keeps it for Metro.
+ * 5. Notification small icon: assets/notification-icon.png (white silhouette on transparent,
+ *    96x96) is copied to res/drawable-xxxhdpi/khata_ic_notification.png. App resources override
+ *    the module's vector of the same name (modules/sms/.../drawable/khata_ic_notification.xml),
+ *    so Notifier.kt needs no change. If the PNG is missing or unusable, the vector stays in use.
  */
 const fs = require('fs');
 const path = require('path');
@@ -59,7 +64,7 @@ android {
 if (khataWantsRelease) {
   if (khataMissing) {
     throw new GradleException(
-      "Khata release signing is not configured. Missing: \${khataMissing.join(', ')}.\\n" +
+      "SMS AI release signing is not configured. Missing: \${khataMissing.join(', ')}.\\n" +
       "Set them as environment variables (see README, 'Release signing'). " +
       "Refusing to sign a release with the debug key: it could not update the installed app."
     )
@@ -82,13 +87,56 @@ const RELEASE_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
 </manifest>
 `;
 
+const NOTIFICATION_ICON_SRC = path.join('assets', 'notification-icon.png');
+const NOTIFICATION_ICON_RES = 'khata_ic_notification';
+
+/** Why a PNG cannot be a status-bar icon, or null if it can. Reads only the PNG header. */
+function notificationIconProblem(buf) {
+  if (buf.length < 33 || buf.toString('hex', 0, 8) !== '89504e470d0a1a0a' || buf.toString('ascii', 12, 16) !== 'IHDR') {
+    return 'is not a PNG file';
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (width !== height || width < 48 || width > 256) {
+    return `is ${width}x${height}; it must be square (96x96)`;
+  }
+  // Colour types 4 (grey + alpha) and 6 (RGBA) have alpha; 3 (palette) may have it via tRNS.
+  // Without alpha Android draws the whole square white in the status bar.
+  const colorType = buf[25];
+  if (colorType !== 3 && colorType !== 4 && colorType !== 6) {
+    return 'has no transparency; it must be white on a transparent background';
+  }
+  return null;
+}
+
+async function copyNotificationIcon(projectRoot, platformRoot) {
+  const src = path.join(projectRoot, NOTIFICATION_ICON_SRC);
+  const dir = path.join(platformRoot, 'app', 'src', 'main', 'res', 'drawable-xxxhdpi');
+  const dest = path.join(dir, `${NOTIFICATION_ICON_RES}.png`);
+  let buf = null;
+  try {
+    buf = await fs.promises.readFile(src);
+  } catch {
+    buf = null;
+  }
+  const problem = buf ? notificationIconProblem(buf) : 'is missing';
+  if (problem) {
+    // Remove a copy left by an earlier prebuild so the fallback is really used.
+    await fs.promises.rm(dest, { force: true });
+    console.warn(`withKhataAndroid: ${NOTIFICATION_ICON_SRC} ${problem}; notifications use the built-in icon.`);
+    return;
+  }
+  await fs.promises.mkdir(dir, { recursive: true });
+  await fs.promises.writeFile(dest, buf);
+}
+
 function setProp(props, key, value) {
   const rest = props.filter((p) => !(p.type === 'property' && p.key === key));
   rest.push({ type: 'property', key, value });
   return rest;
 }
 
-module.exports = function withKhataAndroid(config) {
+function withKhataAndroid(config) {
   config = withAppBuildGradle(config, (c) => {
     if (c.modResults.language !== 'groovy') {
       throw new Error('withKhataAndroid: expected a Groovy android/app/build.gradle');
@@ -117,9 +165,14 @@ module.exports = function withKhataAndroid(config) {
       const dir = path.join(c.modRequest.platformProjectRoot, 'app', 'src', 'release');
       await fs.promises.mkdir(dir, { recursive: true });
       await fs.promises.writeFile(path.join(dir, 'AndroidManifest.xml'), RELEASE_MANIFEST);
+      await copyNotificationIcon(c.modRequest.projectRoot, c.modRequest.platformProjectRoot);
       return c;
     },
   ]);
 
   return config;
-};
+}
+
+module.exports = withKhataAndroid;
+// Exported only so the PNG header check can be tried without a prebuild.
+module.exports._notificationIconProblem = notificationIconProblem;

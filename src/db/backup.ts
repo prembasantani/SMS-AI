@@ -32,7 +32,11 @@ const TABLES: Record<string, string> = {
   budget_alerts: '1 = 1',
   reminder_state: `key NOT LIKE 'demo:%'`,
   blocked: `key NOT LIKE 'demo:%'`,
-  settings: `key IN ('theme')`,
+  settings: `key IN ('theme') OR key LIKE 'ui.%'`,
+  // v2 (absent from v1 backups; restore skips tables a backup does not have)
+  account_state: `key NOT LIKE 'demo:%'`,
+  account_rules: `source <> 'demo'`,
+  message_groups: '1 = 1',
 };
 
 const COLUMNS: Record<string, string[]> = {
@@ -47,6 +51,9 @@ const COLUMNS: Record<string, string[]> = {
   reminder_state: ['key', 'status', 'notify_at'],
   blocked: ['key', 'created_at'],
   settings: ['key', 'value'],
+  account_state: ['key', 'link_set', 'linked_to', 'user_balance_paise', 'user_balance_at'],
+  account_rules: ['id', 'source', 'issuer_id', 'kind', 'last', 'account_key', 'created_at'],
+  message_groups: ['id', 'name', 'icon', 'color', 'rules', 'ord'],
 };
 
 export async function collectBackup(): Promise<BackupPayload> {
