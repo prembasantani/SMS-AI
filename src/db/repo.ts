@@ -396,32 +396,90 @@ export interface AccountRow {
   linkedCards: string[];
   /** v2: true for `issuer:debit_card:last` accounts */
   isDebitCard: boolean;
+  /** v4: user-chosen display name for the account (e.g. after clubbing two accounts) */
+  displayName: string | null;
+  /** v4: accounts clubbed into this one (non-destructive; their txns & balances roll up here) */
+  mergedSources: Array<{ key: string; issuerName: string; last: string }>;
+  /** v4: keys of accounts clubbed into this one */
+  mergedKeys: string[];
 }
 
-type AccountDbRow = Omit<AccountRow, 'linkedTo' | 'linkAuto' | 'linkedCards' | 'isDebitCard'> & {
+type AccountDbRow = Omit<AccountRow, 'linkedTo' | 'linkAuto' | 'linkedCards' | 'isDebitCard' | 'displayName' | 'mergedSources' | 'mergedKeys'> & {
   link_set: number | null;
   user_linked_to: string | null;
+  display_name: string | null;
 };
 
 const unprefixed = (key: string) => (key.startsWith(DEMO_PREFIX) ? key.slice(DEMO_PREFIX.length) : key);
 const keyKind = (key: string) => parseKey(unprefixed(key))?.kind ?? null;
 
-/** Adds debit-card links: the user's choice, else the issuer's only bank account. */
-function withLinks(rows: AccountDbRow[]): AccountRow[] {
-  const banks = rows.filter((r) => keyKind(r.key) === 'bank');
-  const out: AccountRow[] = rows.map(({ link_set, user_linked_to, ...r }) => {
+function followMerge(key: string, merges: Map<string, string>): string {
+  let cur = key;
+  const seen = new Set<string>();
+  while (merges.has(cur) && !seen.has(cur)) {
+    seen.add(cur);
+    cur = merges.get(cur)!;
+  }
+  return cur;
+}
+
+async function loadMergeMap(): Promise<Map<string, string>> {
+  try {
+    const rows = await db().getAllAsync<{ source_key: string; target_key: string }>('SELECT source_key, target_key FROM account_merges');
+    return new Map(rows.map((r) => [r.source_key, r.target_key]));
+  } catch {
+    return new Map();
+  }
+}
+
+/** Adds debit-card links and resolves user-clubbed account merges (non-destructively). */
+function withLinksAndMerges(rows: AccountDbRow[], merges: Map<string, string>): AccountRow[] {
+  const byDbKey = new Map(rows.map((r) => [r.key, r]));
+  const hidden = new Set<string>();
+  const mergedInto = new Map<string, Array<{ key: string; issuerName: string; last: string; txnCount: number; lastSeen: number; firstSeen: number }>>();
+
+  for (const r of rows) {
+    if (!merges.has(r.key)) continue;
+    const target = followMerge(r.key, merges);
+    if (target === r.key || !byDbKey.has(target)) continue;
+    hidden.add(r.key);
+    const list = mergedInto.get(target) ?? [];
+    list.push({ key: r.key, issuerName: r.issuer_name, last: r.last, txnCount: r.txn_count, lastSeen: r.last_seen, firstSeen: r.first_seen });
+    mergedInto.set(target, list);
+  }
+
+  const visible = rows.filter((r) => !hidden.has(r.key));
+  const banks = visible.filter((r) => keyKind(r.key) === 'bank');
+  const out: AccountRow[] = visible.map(({ link_set, user_linked_to, display_name, ...r }) => {
     const isDebitCard = keyKind(r.key) === 'debit_card';
+    const merged = mergedInto.get(r.key) ?? [];
+    const effectiveUserLink = user_linked_to ? followMerge(user_linked_to, merges) : null;
     let linkedTo: string | null = null;
     let linkAuto = false;
     if (isDebitCard) {
       const same = banks.filter((b) => b.source === r.source && b.issuer_id === r.issuer_id);
-      if (link_set === 1) linkedTo = user_linked_to && banks.some((b) => b.key === user_linked_to) ? user_linked_to : null;
+      if (link_set === 1) linkedTo = effectiveUserLink && banks.some((b) => b.key === effectiveUserLink) ? effectiveUserLink : null;
       else if (same.length === 1) {
         linkedTo = same[0].key;
         linkAuto = true;
       }
     }
-    return { ...r, linkedTo, linkAuto, linkedCards: [], isDebitCard };
+    const extraTxns = merged.reduce((s, m) => s + m.txnCount, 0);
+    const lastSeen = Math.max(r.last_seen, ...merged.map((m) => m.lastSeen));
+    const firstSeen = Math.min(r.first_seen, ...merged.map((m) => m.firstSeen));
+    return {
+      ...r,
+      txn_count: r.txn_count + extraTxns,
+      last_seen: lastSeen,
+      first_seen: firstSeen,
+      linkedTo,
+      linkAuto,
+      linkedCards: [],
+      isDebitCard,
+      displayName: display_name?.trim() || null,
+      mergedSources: merged.map((m) => ({ key: m.key, issuerName: m.issuerName, last: m.last })),
+      mergedKeys: merged.map((m) => m.key),
+    };
   });
   const byKey = new Map(out.map((a) => [a.key, a]));
   for (const a of out) if (a.linkedTo) byKey.get(a.linkedTo)?.linkedCards.push(a.key);
@@ -429,23 +487,26 @@ function withLinks(rows: AccountDbRow[]): AccountRow[] {
 }
 
 const ACCOUNT_SELECT = `
-  SELECT a.*, s.link_set, s.linked_to AS user_linked_to,
+  SELECT a.*, s.link_set, s.linked_to AS user_linked_to, s.display_name,
     (SELECT COUNT(*) FROM v_txns v WHERE v.acct = a.key AND v.excluded = 0 AND v.duplicate_of IS NULL) AS txn_count
   FROM accounts a LEFT JOIN account_state s ON s.key = a.key`;
 
-/** Accounts the user sees: short masks merged into their longer account and ambiguous masks are hidden. */
+/** Accounts the user sees: short masks merged into their longer account, clubbed sources folded into their target. */
 export async function listAccounts(): Promise<AccountRow[]> {
-  const rows = await db().getAllAsync<AccountDbRow>(
-    `${ACCOUNT_SELECT} WHERE a.resolved_key = a.key ORDER BY a.kind, a.last_seen DESC`,
-  );
-  return withLinks(rows);
+  const [rows, merges] = await Promise.all([
+    db().getAllAsync<AccountDbRow>(`${ACCOUNT_SELECT} WHERE a.resolved_key = a.key ORDER BY a.kind, a.last_seen DESC`),
+    loadMergeMap(),
+  ]);
+  return withLinksAndMerges(rows, merges);
 }
 
 export async function getAccount(key: string): Promise<AccountRow | null> {
-  const listed = (await listAccounts()).find((a) => a.key === key);
+  const [all, merges] = await Promise.all([listAccounts(), loadMergeMap()]);
+  const effective = followMerge(key, merges);
+  const listed = all.find((a) => a.key === effective || a.key === key || a.mergedKeys.includes(key));
   if (listed) return listed;
-  const r = await db().getFirstAsync<AccountDbRow>(`${ACCOUNT_SELECT} WHERE a.key = ?`, key);
-  return r ? withLinks([r])[0] : null;
+  const r = await db().getFirstAsync<AccountDbRow>(`${ACCOUNT_SELECT} WHERE a.key = ?`, effective);
+  return r ? withLinksAndMerges([r], merges)[0] : null;
 }
 
 export interface TxnRow {
@@ -535,10 +596,10 @@ export async function latestTxnAt(): Promise<number | null> {
   return r?.t ?? null;
 }
 
-/** An account's statement; for a bank account it includes the debit cards linked to it. */
+/** An account's statement; includes clubbed accounts and linked debit cards. */
 export async function statement(accountKey: string, limit: number): Promise<TxnRow[]> {
   const acc = await getAccount(accountKey);
-  const keys = [accountKey, ...(acc?.linkedCards ?? [])];
+  const keys = acc ? [...new Set([acc.key, ...acc.mergedKeys, ...acc.linkedCards])] : [accountKey];
   return db().getAllAsync<TxnRow>(
     `${TXN_SELECT} WHERE v.acct IN (${placeholders(keys.length)}) AND v.excluded = 0 AND v.duplicate_of IS NULL
      ORDER BY v.occurred_at DESC LIMIT ?`,
@@ -547,10 +608,10 @@ export async function statement(accountKey: string, limit: number): Promise<TxnR
   );
 }
 
-/** An account's transactions for a specific time window (month), newest first. Includes linked debit cards. */
+/** An account's transactions for a specific time window (month), newest first. Includes clubbed accounts and linked debit cards. */
 export async function statementBetween(accountKey: string, start: number, end: number, limit = 500): Promise<TxnRow[]> {
   const acc = await getAccount(accountKey);
-  const keys = [accountKey, ...(acc?.linkedCards ?? [])];
+  const keys = acc ? [...new Set([acc.key, ...acc.mergedKeys, ...acc.linkedCards])] : [accountKey];
   return db().getAllAsync<TxnRow>(
     `${TXN_SELECT} WHERE v.acct IN (${placeholders(keys.length)}) AND v.occurred_at >= ? AND v.occurred_at < ?
        AND v.excluded = 0 AND v.duplicate_of IS NULL
@@ -559,6 +620,17 @@ export async function statementBetween(accountKey: string, start: number, end: n
     start,
     end,
     limit,
+  );
+}
+
+/** All counted transactions for an account (including clubbed accounts and linked debit cards) for opening/closing balance calculation. */
+export async function accountAllTxns(accountKey: string): Promise<TxnRow[]> {
+  const acc = await getAccount(accountKey);
+  const keys = acc ? [...new Set([acc.key, ...acc.mergedKeys, ...acc.linkedCards])] : [accountKey];
+  return db().getAllAsync<TxnRow>(
+    `${TXN_SELECT} WHERE v.acct IN (${placeholders(keys.length)}) AND v.excluded = 0 AND v.duplicate_of IS NULL
+     ORDER BY v.occurred_at ASC`,
+    ...keys,
   );
 }
 
@@ -1230,9 +1302,10 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
     if (!dueBy.has(k)) dueBy.set(k, { paise: r.amount_paise, at: r.due_at });
   }
 
+  const merges = await loadMergeMap();
   return accounts.map((a) => {
     const linkedCard = a.isDebitCard && a.linkedTo != null;
-    const group = linkedCard ? [a.key] : [a.key, ...a.linkedCards];
+    const group = linkedCard ? [a.key] : [...new Set([a.key, ...a.mergedKeys, ...a.linkedCards])];
     const txns = group.flatMap((k) => txByAcct.get(k) ?? []).map((t) => {
       const l = toLedger(t);
       return {
@@ -1247,15 +1320,20 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
       };
     });
     const isCard = a.kind === 'credit_card';
+    // When multiple accounts are clubbed, pick the newest user balance entry across the group.
+    const userCandidates = linkedCard ? [] : group.map((k) => userBy.get(k)).filter((u): u is { paise: number; at: number } => u != null);
+    const bestUser = userCandidates.length ? userCandidates.reduce((best, u) => (u.at > best.at ? u : best)) : null;
     const r = computeBalance({
       isCard,
       txns,
       stated: linkedCard ? [] : group.flatMap((k) => statedBy.get(k) ?? []),
-      user: linkedCard ? null : userBy.get(a.key) ?? null,
+      user: bestUser,
       totalLimitPaise: a.total_limit_paise,
       month,
     });
-    const due = isCard ? dueBy.get(a.key) : undefined;
+    const due = isCard
+      ? group.map((k) => dueBy.get(followMerge(k, merges)) ?? dueBy.get(k)).find((d) => d != null)
+      : undefined;
     const out: AccountBalance = {
       accountKey: a.key,
       balancePaise: linkedCard ? null : r.balancePaise,
@@ -1327,6 +1405,67 @@ export async function linkCard(cardKey: string, bankAccountKey: string | null): 
          ON CONFLICT(key) DO UPDATE SET link_set = 1, linked_to = excluded.linked_to`,
         cardKey,
         bankAccountKey,
+      ),
+    { transaction: false },
+  );
+  emit('money');
+}
+
+/**
+ * Clubs (merges) `sourceKey` into `targetKey` non-destructively. All existing and future transactions
+ * and stated balances from both accounts roll up into `targetKey`. Prevent cycles and cross-source merges.
+ */
+export async function mergeAccounts(sourceKey: string, targetKey: string, displayName?: string | null): Promise<void> {
+  if (!sourceKey || !targetKey || sourceKey === targetKey) throw new Error('Pick two different accounts to club');
+  if (sourceKey === CASH_ACCOUNT_KEY || targetKey === CASH_ACCOUNT_KEY) throw new Error('Cash cannot be clubbed with a bank account');
+  const [accounts, merges] = await Promise.all([listAccounts(), loadMergeMap()]);
+  const src = accounts.find((a) => a.key === sourceKey);
+  const tgt = accounts.find((a) => a.key === targetKey);
+  if (!src || !tgt) throw new Error('Unknown account');
+  if (src.source !== tgt.source) throw new Error('Cannot club a device account with a sample account');
+  if (followMerge(targetKey, merges) === sourceKey) throw new Error('These accounts are already clubbed');
+
+  const trimmedName = displayName?.trim() || null;
+  await write(async (d) => {
+    // Flatten any accounts previously merged into sourceKey so they point directly to targetKey.
+    await d.runAsync('UPDATE account_merges SET target_key = ? WHERE target_key = ?', targetKey, sourceKey);
+    await d.runAsync(
+      'INSERT OR REPLACE INTO account_merges (source_key, target_key, created_at) VALUES (?, ?, ?)',
+      sourceKey,
+      targetKey,
+      Date.now(),
+    );
+    if (trimmedName) {
+      await d.runAsync(
+        `INSERT INTO account_state (key, display_name) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET display_name = excluded.display_name`,
+        targetKey,
+        trimmedName,
+      );
+    }
+  });
+  emit('money', 'messages');
+}
+
+/** Reverses a clubbing: `sourceKey` becomes its own account again with all of its transactions intact. */
+export async function unmergeAccount(sourceKey: string): Promise<void> {
+  await write(async (d) => {
+    await d.runAsync('DELETE FROM account_merges WHERE source_key = ?', sourceKey);
+  }, { transaction: false });
+  emit('money', 'messages');
+}
+
+/** Sets or clears a custom display name on an account. */
+export async function renameAccount(accountKey: string, displayName: string | null): Promise<void> {
+  await requireAccount(accountKey);
+  const name = displayName?.trim() || null;
+  await write(
+    (d) =>
+      d.runAsync(
+        `INSERT INTO account_state (key, display_name) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET display_name = excluded.display_name`,
+        accountKey,
+        name,
       ),
     { transaction: false },
   );

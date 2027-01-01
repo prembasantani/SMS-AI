@@ -8,8 +8,8 @@ import { CASH_ACCOUNT_KEY } from '../db/ledger';
 import { deleteCash, getTxn, listAccounts, saveTxnEdits } from '../db/repo';
 import { Button, categoryOf, Chip, SectionTitle, Sheet, type IconName } from './components';
 import { confirm, errorText, info, toast } from './dialogs';
-import { debitCardTitle } from './AccountCard';
-import { formatPaise, masked, stamp } from './format';
+import { accountName, debitCardTitle } from './AccountCard';
+import { formatPaise, stamp } from './format';
 import { isAutoMatched } from './data';
 import { useTheme } from './theme';
 
@@ -95,7 +95,7 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
           <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>{t.counterparty ?? (t.direction === 'debit' ? 'Payment' : 'Received')}</Text>
           <Text style={{ color: colors.textMuted, marginTop: 2 }}>
             {stamp(t.occurred_at)}
-            {manual ? ' · Cash' : acct ? ` · ${debitCardTitle(acct) ?? `${masked(acct.last)} ${acct.issuer_name}`}` : ' · No account'}
+            {manual ? ' · Cash' : acct ? ` · ${accountName(acct)}` : ' · No account'}
             {t.duplicate_of ? ' · duplicate alert, counted once' : ''}
           </Text>
           {t.body ? (
@@ -150,7 +150,7 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
                     .map((a) => (
                       <Chip
                         key={a.key}
-                        label={debitCardTitle(a) ?? `${a.issuer_name} ${masked(a.last)}`.trim()}
+                        label={debitCardTitle(a) ?? accountName(a)}
                         icon={a.kind === 'credit_card' ? 'card-outline' : a.kind === 'wallet' ? 'wallet-outline' : a.kind === 'loan' ? 'document-text-outline' : 'business-outline'}
                         neutral
                         selected={a.key === currentAcct}

@@ -2,10 +2,10 @@ import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
-import { CASH_ACCOUNT_KEY, isIncome, isSpend, monthRange } from '../../db/ledger';
-import { categoryTxns, getAccount, statement, statementBetween, toLedger } from '../../db/repo';
-import { AccountCard, debitCardTitle } from '../AccountCard';
-import { BalanceSheet } from '../AccountSheets';
+import { CASH_ACCOUNT_KEY, computeMonthBalances, isIncome, isSpend, monthRange } from '../../db/ledger';
+import { accountAllTxns, categoryTxns, getAccount, listAccounts, statement, statementBetween, toLedger } from '../../db/repo';
+import { AccountCard, debitCardTitle, displayAccountIssuer } from '../AccountCard';
+import { BalanceSheet, ClubAccountsSheet } from '../AccountSheets';
 import { Button, categoryOf, CategoryIcon, Empty, IconButton, Notice, SectionTitle, useCardStyle } from '../components';
 import { accountBalances, isAutoMatched, unassigned, type AccountRowV2, type TxnRowV2 } from '../data';
 import { formatPaise, monthLabel, stamp } from '../format';
@@ -82,13 +82,17 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   const [txnId, setTxnId] = useState<string | null>(null);
   const isCash = accountKey === CASH_ACCOUNT_KEY;
   const [setting, setSetting] = useState(false);
+  const [clubOpen, setClubOpen] = useState(false);
   const gate = useEntranceGate(`${accountKey}:${offset}`);
   const range = monthRange(Date.now(), offset);
 
+  const { data: allAccounts } = useLive(() => (isCash ? Promise.resolve([] as AccountRowV2[]) : (listAccounts() as Promise<AccountRowV2[]>)), [isCash], ['money']);
   const { data: account } = useLive(() => (isCash ? Promise.resolve(null) : (getAccount(accountKey) as Promise<AccountRowV2 | null>)), [accountKey], ['money']);
   const { data: rows } = useLive(() => statementBetween(accountKey, range.start, range.end, 500), [accountKey, range.start, range.end], ['money']);
+  const { data: allTxns } = useLive(() => (isCash ? Promise.resolve([]) : accountAllTxns(accountKey)), [accountKey, isCash], ['money']);
   const { data: balances } = useLive(() => accountBalances(), [], ['money', 'settings']);
-  const balance = balances?.get(accountKey);
+  const effectiveKey = account?.key ?? accountKey;
+  const balance = balances?.get(effectiveKey) ?? balances?.get(accountKey);
 
   // Jump to the latest month with activity when the current month is empty for this account.
   const pickedStart = useRef(false);
@@ -116,16 +120,40 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
     return { spent, received };
   }, [rows]);
 
+  const monthBal = useMemo(() => {
+    if (isCash || !account || account.kind === 'credit_card') return null;
+    return computeMonthBalances(
+      balance?.balancePaise,
+      balance?.anchorAt,
+      balance?.stale,
+      (allTxns ?? []).map((t) => ({
+        direction: t.direction,
+        amountPaise: t.amount_paise,
+        occurredAt: t.occurred_at,
+        counts: t.excluded !== 1 && t.duplicate_of == null,
+      })),
+      range.start,
+      range.end,
+    );
+  }, [isCash, account, balance?.balancePaise, balance?.anchorAt, balance?.stale, allTxns, range.start, range.end]);
+
   const totalCount = rows?.length ?? 0;
   const visibleRows = showAll ? (rows ?? []) : (rows ?? []).slice(0, 10);
   const hasMore = totalCount > 10;
 
   useLayoutEffect(() => {
     navigation.setOptions({
-      title: isCash ? 'Cash' : account ? debitCardTitle(account) ?? `${account.issuer_name}${account.last ? ` ·${account.last}` : ''}` : 'Statement',
-      headerRight: isCash ? () => <IconButton icon="add" label="Add cash entry" onPress={() => navigation.navigate('Cash')} testID="statement-add-cash" /> : undefined,
+      title: isCash ? 'Cash' : account ? debitCardTitle(account) ?? `${displayAccountIssuer(account)}${account.last ? ` ••${account.last}` : ''}` : 'Statement',
+      headerRight: isCash
+        ? () => <IconButton icon="add" label="Add cash entry" onPress={() => navigation.navigate('Cash')} testID="statement-add-cash" />
+        : account
+          ? () => <IconButton icon="git-merge-outline" label="Manage or club accounts" onPress={() => setClubOpen(true)} testID="statement-manage-club" />
+          : undefined,
     });
   }, [navigation, account, isCash]);
+
+  const lastClosingNote =
+    monthBal?.openingPaise != null && monthBal.lastActivityAt != null ? `from ${monthLabel(monthBal.lastActivityAt)}` : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-statement">
@@ -135,7 +163,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
         renderItem={({ item, index }) => <TxnItem t={item} onPress={setTxnId} enter={gate(index)} index={index} />}
         ListHeaderComponent={
           <View style={{ paddingTop: 10, paddingBottom: 6 }}>
-            {account ? <AccountCard a={{ ...account, txn_count: 0 }} balance={balance} onSetBalance={() => setSetting(true)} /> : null}
+            {account ? <AccountCard a={{ ...account, txn_count: 0 }} balance={balance} onSetBalance={() => setSetting(true)} onManageClub={() => setClubOpen(true)} /> : null}
             {isCash ? <Notice icon="information-circle-outline" text="Cash is entered by you only. Bank SMS never change it. ATM withdrawals show under the bank account." /> : null}
             <MonthSwitcher
               offset={offset}
@@ -146,24 +174,64 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
               testID="statement-month"
             />
             <View style={[styles.monthCard, cardStyle]} testID="statement-summary">
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '600', textTransform: 'uppercase' }}>Spent</Text>
-                <Text style={[fonts.heading, { color: colors.danger, fontSize: 17, marginTop: 2, letterSpacing: 0 }]} testID="statement-spent">
-                  {monthStats.spent > 0 ? '−' : ''}
-                  {formatPaise(monthStats.spent, { decimals: false })}
-                </Text>
+              <View style={styles.monthStatsRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '600', textTransform: 'uppercase' }}>Spent</Text>
+                  <Text style={[fonts.heading, { color: colors.danger, fontSize: 16, marginTop: 2, letterSpacing: 0 }]} testID="statement-spent">
+                    {monthStats.spent > 0 ? '−' : ''}
+                    {formatPaise(monthStats.spent, { decimals: false })}
+                  </Text>
+                </View>
+                <View style={{ flex: 1, alignItems: 'center' }}>
+                  <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '600', textTransform: 'uppercase' }}>Received</Text>
+                  <Text style={[fonts.heading, { color: colors.success, fontSize: 16, marginTop: 2, letterSpacing: 0 }]} testID="statement-received">
+                    {monthStats.received > 0 ? '+' : ''}
+                    {formatPaise(monthStats.received, { decimals: false })}
+                  </Text>
+                </View>
+                <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                  <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '600', textTransform: 'uppercase' }}>Txns</Text>
+                  <Text style={[fonts.heading, { color: colors.text, fontSize: 16, marginTop: 2, letterSpacing: 0 }]}>{totalCount}</Text>
+                </View>
               </View>
-              <View style={{ flex: 1, alignItems: 'center' }}>
-                <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '600', textTransform: 'uppercase' }}>Received</Text>
-                <Text style={[fonts.heading, { color: colors.success, fontSize: 17, marginTop: 2, letterSpacing: 0 }]} testID="statement-received">
-                  {monthStats.received > 0 ? '+' : ''}
-                  {formatPaise(monthStats.received, { decimals: false })}
-                </Text>
-              </View>
-              <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '600', textTransform: 'uppercase' }}>Txns</Text>
-                <Text style={[fonts.heading, { color: colors.text, fontSize: 17, marginTop: 2, letterSpacing: 0 }]}>{totalCount}</Text>
-              </View>
+              {monthBal && (monthBal.openingPaise != null || monthBal.closingPaise != null) ? (
+                <View style={[styles.balRow, { borderTopColor: colors.border }]}>
+                  {totalCount === 0 ? (
+                    <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}>
+                      <Text style={{ color: colors.textMuted, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                        Last closing{lastClosingNote ? ` · ${lastClosingNote}` : ''}
+                      </Text>
+                      <Text
+                        style={[fonts.heading, { color: (monthBal.openingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0 }]}
+                        testID="statement-last-closing"
+                      >
+                        {formatPaise(monthBal.openingPaise ?? 0)}
+                      </Text>
+                    </View>
+                  ) : (
+                    <>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: colors.textMuted, fontSize: 11 }}>Opening</Text>
+                        <Text
+                          style={[fonts.heading, { color: (monthBal.openingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0, marginTop: 1 }]}
+                          testID="statement-opening"
+                        >
+                          {formatPaise(monthBal.openingPaise ?? 0)}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                        <Text style={{ color: colors.textMuted, fontSize: 11 }}>Closing</Text>
+                        <Text
+                          style={[fonts.heading, { color: (monthBal.closingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0, marginTop: 1 }]}
+                          testID="statement-closing"
+                        >
+                          {formatPaise(monthBal.closingPaise ?? 0)}
+                        </Text>
+                      </View>
+                    </>
+                  )}
+                </View>
+              ) : null}
             </View>
             {totalCount > 0 ? (
               <SectionTitle style={{ marginTop: 14, marginBottom: 6 }}>
@@ -187,12 +255,25 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
             <View style={{ height: 24 }} />
           )
         }
-        ListEmptyComponent={<Empty icon="receipt-outline" title={`No transactions in ${monthLabel(range.start)}`} body={isCash ? 'Add cash you spend or receive with the + button.' : 'Use the arrows above to browse another month.'} />}
+        ListEmptyComponent={
+          <Empty
+            icon="receipt-outline"
+            title={`No transactions in ${monthLabel(range.start)}`}
+            body={
+              isCash
+                ? 'Add cash you spend or receive with the + button.'
+                : monthBal?.openingPaise != null
+                  ? `Carried over ${formatPaise(monthBal.openingPaise)}${lastClosingNote ? ` (${lastClosingNote})` : ''}. Use the arrows above to browse another month.`
+                  : 'Use the arrows above to browse another month.'
+            }
+          />
+        }
         initialNumToRender={12}
         testID="statement-list"
       />
       <TxnSheet txnId={txnId} onClose={() => setTxnId(null)} />
       <BalanceSheet account={setting && account ? account : null} balance={balance} onClose={() => setSetting(false)} />
+      <ClubAccountsSheet account={clubOpen && account ? account : null} allAccounts={allAccounts ?? []} onClose={() => setClubOpen(false)} />
     </View>
   );
 }
@@ -252,5 +333,7 @@ export function NeedsReviewScreen() {
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11, minHeight: 66, borderBottomWidth: StyleSheet.hairlineWidth },
   auto: { borderWidth: 1, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, marginLeft: 6 },
-  monthCard: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginTop: 6, paddingHorizontal: 16, paddingVertical: 12 },
+  monthCard: { marginHorizontal: 12, marginTop: 6, paddingHorizontal: 16, paddingVertical: 12 },
+  monthStatsRow: { flexDirection: 'row', alignItems: 'center' },
+  balRow: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, marginTop: 10, paddingTop: 10 },
 });

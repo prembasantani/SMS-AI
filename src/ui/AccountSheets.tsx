@@ -3,10 +3,10 @@ import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { parseRupees } from '../db/ledger';
-import { accountName } from './AccountCard';
-import { Button, Sheet, SheetRow } from './components';
-import { clearUserBalance, linkCard, setUserBalance, type AccountBalance, type AccountRowV2 } from './data';
-import { errorText, info, toast } from './dialogs';
+import { accountName, displayAccountIssuer } from './AccountCard';
+import { Button, SectionTitle, Sheet, SheetRow } from './components';
+import { clearUserBalance, linkCard, mergeAccounts, renameAccount, setUserBalance, unmergeAccount, type AccountBalance, type AccountRowV2 } from './data';
+import { confirm, errorText, info, toast } from './dialogs';
 import { formatPaise } from './format';
 import { useTheme } from './theme';
 
@@ -106,7 +106,150 @@ export function LinkSheet({ card, banks, onClose }: { card: AccountRowV2 | null;
   );
 }
 
+/**
+ * Club / merge two accounts together non-destructively, rename the combined account,
+ * or unclub any previously merged accounts. Existing and future SMS from either account
+ * roll up into the primary account with zero double-counting.
+ */
+export function ClubAccountsSheet({
+  account,
+  allAccounts,
+  onClose,
+}: {
+  account: AccountRowV2 | null;
+  allAccounts: AccountRowV2[];
+  onClose: () => void;
+}) {
+  const { colors, radii } = useTheme();
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (account) setName(displayAccountIssuer(account));
+  }, [account]);
+
+  const candidates = account
+    ? allAccounts.filter((x) => x.key !== account.key && x.source === account.source && x.kind === account.kind && !x.isDebitCard)
+    : [];
+  const merged = account?.mergedSources ?? [];
+
+  const doRename = async () => {
+    if (!account) return;
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      await renameAccount(account.key, trimmed === account.issuer_name ? null : trimmed);
+      toast(`Renamed to ${trimmed}`);
+      onClose();
+    } catch (e) {
+      info('Could not rename', errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doClub = async (other: AccountRowV2) => {
+    if (!account) return;
+    const combinedName = name.trim() || displayAccountIssuer(account);
+    const ok = await confirm(
+      'Club accounts together?',
+      `${accountName(other)} will roll into ${combinedName}${account.last ? ` ••${account.last}` : ''}. All past and future transactions and balances will be combined. You can unclub them anytime.`,
+      'Club accounts',
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await mergeAccounts(other.key, account.key, combinedName);
+      toast(`Clubbed into ${combinedName}`);
+      onClose();
+    } catch (e) {
+      info('Could not club accounts', errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doUnclub = async (src: { key: string; issuerName: string; last: string }) => {
+    const ok = await confirm(
+      'Unclub account?',
+      `${src.issuerName}${src.last ? ` ••${src.last}` : ''} will become a separate account again with all of its transactions intact.`,
+      'Unclub',
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await unmergeAccount(src.key);
+      toast(`${src.issuerName} unclubbed`);
+      onClose();
+    } catch (e) {
+      info('Could not unclub', errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet visible={!!account} onClose={onClose} title="Manage & club accounts" testID="club-sheet">
+      <View style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
+        <Text style={{ color: colors.textMuted, lineHeight: 20 }}>
+          {account ? `${accountName(account)}: ` : ''}
+          club another account that is the same real bank account (for example when one alert arrived under a different sender name). All past and future SMS combine automatically.
+        </Text>
+
+        <SectionTitle style={{ marginHorizontal: 0 }}>Account name</SectionTitle>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <TextInput
+            value={name}
+            onChangeText={setName}
+            placeholder={account?.issuer_name ?? 'Account name'}
+            placeholderTextColor={colors.textMuted}
+            style={[styles.nameInput, { color: colors.text, backgroundColor: colors.surfaceAlt, borderColor: colors.border, borderRadius: Math.min(radii.button, 12) }]}
+            accessibilityLabel="Account display name"
+            testID="club-name-input"
+          />
+          <Button title="Save" compact disabled={busy || !name.trim()} onPress={() => void doRename()} testID="club-rename-save" />
+        </View>
+
+        {merged.length > 0 ? (
+          <>
+            <SectionTitle style={{ marginHorizontal: 0 }}>Clubbed into this account</SectionTitle>
+            {merged.map((m) => (
+              <SheetRow
+                key={m.key}
+                icon="git-merge-outline"
+                label={`${m.issuerName}${m.last ? ` ••${m.last}` : ''}`}
+                sub="Tap to separate back into its own account"
+                destructive
+                onPress={() => void doUnclub(m)}
+                testID={`unclub-${m.key}`}
+              />
+            ))}
+          </>
+        ) : null}
+
+        <SectionTitle style={{ marginHorizontal: 0 }}>Club another account in</SectionTitle>
+        {candidates.length === 0 ? (
+          <Text style={{ color: colors.textMuted, paddingBottom: 8 }}>No other matching accounts to club.</Text>
+        ) : (
+          candidates.map((c) => (
+            <SheetRow
+              key={c.key}
+              icon={c.kind === 'credit_card' ? 'card-outline' : c.kind === 'wallet' ? 'wallet-outline' : 'business-outline'}
+              label={accountName(c)}
+              sub={`${c.txn_count} ${c.txn_count === 1 ? 'transaction' : 'transactions'}`}
+              onPress={() => void doClub(c)}
+              testID={`club-with-${c.key}`}
+            />
+          ))
+        )}
+      </View>
+    </Sheet>
+  );
+}
+
 const styles = StyleSheet.create({
   field: { flexDirection: 'row', alignItems: 'center', borderWidth: 2, paddingHorizontal: 16, marginTop: 16, minHeight: 64 },
   input: { flex: 1, fontSize: 28, marginLeft: 8, paddingVertical: 8 },
+  nameInput: { flex: 1, borderWidth: 1, paddingHorizontal: 12, minHeight: 44, fontSize: 15 },
 });

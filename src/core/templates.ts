@@ -67,8 +67,8 @@ type Row = [name: string, event: TemplateEvent, re: RegExp, kind?: Template['kin
 function sharedBank(name: string): Row[] {
   const NAME = `(?:${name})`;
   return [
-    ['balance_in', 'balance', rx`(?:available|avl\.?|avbl\.?) bal(?:ance)?\.? (?:in|of|for) (?:your )?(?:${NAME} )?${AC}${MASK} (?:as on ${DATE} )?(?:is|:)~${BAL}`],
-    ['balance_of', 'balance', rx`your (?:${NAME} )?${AC}${MASK} (?:has (?:an? )?(?:available |avl\.? )?balance of|(?:available )?balance is) ${BAL}`],
+    ['balance_in', 'balance', rx`(?:available|avl\.?|avbl\.?|clear|total|closing|net|updated) bal(?:ance)?\.? (?:in|of|for) (?:your )?(?:${NAME} )?${AC}${MASK} (?:(?:as on|as of|on) ${DATE} )?(?:is|:)~${BAL}`],
+    ['balance_of', 'balance', rx`your (?:${NAME} )?${AC}${MASK} (?:has (?:an? )?(?:available |avl\.? |clear |total )?balance of|(?:available |clear |total |closing )?balance is) ${BAL}`],
     ['amt_dir_acct', 'debit', rx`${AMT} (?:has been |is )?${DIR} (?:from|to|in|into) (?:your )?(?:${NAME} )?${AC}${MASK}`],
     ['acct_dir_amt', 'debit', rx`(?:your )?(?:${NAME} )?${AC}${MASK} (?:is |has been )?${DIR} (?:for|with|by)?~:?~${AMT}`],
     ['declined', 'declined', rx`(?:txn|transaction) (?:of )?${AMT}.{0,80}?\b(?:declined|failed|unsuccessful)\b`],

@@ -248,4 +248,12 @@ export const MIGRATIONS: string[] = [
       CASE WHEN e.account_key IS NULL THEN 0 ELSE 1 END AS acct_edited
     FROM txns t LEFT JOIN txn_edits e ON e.fp = t.id;
   `,
+  `
+  CREATE TABLE account_merges (
+    source_key TEXT PRIMARY KEY NOT NULL,
+    target_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  ALTER TABLE account_state ADD COLUMN display_name TEXT;
+  `,
 ];

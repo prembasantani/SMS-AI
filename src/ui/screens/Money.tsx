@@ -7,7 +7,7 @@ import { useLive } from '../../db/events';
 import { CASH_ACCOUNT_KEY, computePortfolioSummary, monthRange, spendByAccount } from '../../db/ledger';
 import { latestTxnAt, ledgerBetween, listAccounts } from '../../db/repo';
 import { AccountCard } from '../AccountCard';
-import { BalanceSheet, LinkSheet } from '../AccountSheets';
+import { BalanceSheet, ClubAccountsSheet, LinkSheet } from '../AccountSheets';
 import { CategoryIcon, Empty, IconButton, Ionicons, SectionTitle, TopBar, useCardStyle } from '../components';
 import { accountBalances, unassignedCount, type AccountRowV2 } from '../data';
 import { formatPaise, monthLabel } from '../format';
@@ -57,6 +57,7 @@ export function MoneyScreen() {
   const [offset, setOffset] = useState(0);
   const [balanceFor, setBalanceFor] = useState<AccountRowV2 | null>(null);
   const [linkFor, setLinkFor] = useState<AccountRowV2 | null>(null);
+  const [clubFor, setClubFor] = useState<AccountRowV2 | null>(null);
   const range = monthRange(Date.now(), offset);
 
   const { data: accounts } = useLive(() => listAccounts() as Promise<AccountRowV2[]>, [], ['money']);
@@ -187,6 +188,7 @@ export function MoneyScreen() {
                     onPress={() => nav.navigate('Statement', { accountKey: a.key })}
                     onSetBalance={() => setBalanceFor(a)}
                     onLink={setLinkFor}
+                    onManageClub={() => setClubFor(a)}
                   />
                 </EnterView>
               ))}
@@ -231,6 +233,7 @@ export function MoneyScreen() {
       </ScrollView>
       <BalanceSheet account={balanceFor} balance={balanceFor ? balances?.get(balanceFor.key) : undefined} onClose={() => setBalanceFor(null)} />
       <LinkSheet card={linkFor} banks={banks} onClose={() => setLinkFor(null)} />
+      <ClubAccountsSheet account={clubFor} allAccounts={all} onClose={() => setClubFor(null)} />
     </View>
   );
 }

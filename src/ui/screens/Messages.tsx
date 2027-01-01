@@ -7,7 +7,7 @@ import { useLive } from '../../db/events';
 import { deleteThread, hasDemoData, markAllRead, markThreadRead, setBlocked, type ThreadRow } from '../../db/repo';
 import { removeDemoData } from '../../db/sync';
 import { Wordmark } from '../brand/Logo';
-import { Avatar, Badge, Empty, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow, TopBar, useCardStyle, type IconName } from '../components';
+import { Avatar, Badge, Button, Empty, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow, TopBar, useCardStyle, type IconName } from '../components';
 import { archiveThread, BUILTIN_TABS, listAllThreadsByTab, supports, swipePrefs, type InboxTab, type MessageGroup, type SwipeAction } from '../data';
 import { confirm, errorText, info, toast } from '../dialogs';
 import { listTime, splitOtp } from '../format';
@@ -124,6 +124,7 @@ export function MessagesScreen() {
   const { colors, deco } = useTheme();
   const card = deco.rowStyle === 'card';
   const [tab, setTab] = useState<InboxTab>('personal');
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [action, setAction] = useState<ThreadRow | null>(null);
   const [groupEdit, setGroupEdit] = useState<{ group: MessageGroup | null } | null>(null);
@@ -131,11 +132,13 @@ export function MessagesScreen() {
   const gate = useEntranceGate('inbox', 500, 10);
   const listRef = useRef<FlatList<ThreadRow>>(null);
 
-  // Single-query snapshot cached in memory: tab switches read straight from O(1) lookup with zero SQL flash.
+  // Single-query snapshot cached in memory: tab switches & Unread filter run in O(1)/O(n) memory with zero SQL flash.
   const { data: snapshot, loading } = useLive(listAllThreadsByTab, [], ['messages', 'blocked', 'settings']);
   const { data: demo } = useLive(hasDemoData, [], ['messages', 'settings', 'sync']);
   const { data: prefs } = useLive(swipePrefs, [], ['settings']);
-  const threads = snapshot?.byTab[tab];
+  const tabThreads = snapshot?.byTab[tab];
+  const tabUnreadCount = useMemo(() => (tabThreads ?? []).reduce((n, t) => n + (t.unread > 0 ? 1 : 0), 0), [tabThreads]);
+  const threads = useMemo(() => (unreadOnly ? (tabThreads ?? []).filter((t) => t.unread > 0) : tabThreads), [tabThreads, unreadOnly]);
   const tabs = snapshot?.tabs;
   const groups = snapshot?.groups;
   const spamUnread = snapshot?.spamUnread ?? 0;
@@ -143,7 +146,7 @@ export function MessagesScreen() {
 
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [tab]);
+  }, [tab, unreadOnly]);
 
   useFocusEffect(
     useCallback(() => {
@@ -262,6 +265,33 @@ export function MessagesScreen() {
         )}
       </TopBar>
       <SyncBanner />
+      <View style={[styles.unreadBar, { backgroundColor: colors.bg, borderBottomColor: colors.border }]}>
+        <PressableScale
+          onPress={() => setUnreadOnly((v) => !v)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: unreadOnly }}
+          accessibilityLabel={`Unread only${tabUnreadCount ? `, ${tabUnreadCount} unread` : ''}`}
+          testID="filter-unread"
+          scaleTo={0.95}
+          style={[
+            styles.unreadChip,
+            {
+              backgroundColor: unreadOnly ? colors.primarySoft : colors.surface,
+              borderColor: unreadOnly ? colors.primary : colors.border,
+            },
+          ]}
+        >
+          <Ionicons
+            name={unreadOnly ? 'checkbox' : 'square-outline'}
+            size={16}
+            color={unreadOnly ? colors.onPrimarySoft : colors.textMuted}
+            style={{ marginRight: 6 }}
+          />
+          <Text style={{ color: unreadOnly ? colors.onPrimarySoft : colors.text, fontSize: 13, fontWeight: unreadOnly ? '700' : '600' }}>
+            Unread{tabUnreadCount > 0 ? ` · ${tabUnreadCount}` : ''}
+          </Text>
+        </PressableScale>
+      </View>
       {demo ? (
         <Notice
           icon="flask-outline"
@@ -287,7 +317,15 @@ export function MessagesScreen() {
         removeClippedSubviews
         testID="thread-list"
         contentContainerStyle={{ paddingTop: card ? 10 : 0, paddingBottom: 110, flexGrow: 1 }}
-        ListEmptyComponent={loading && !snapshot ? undefined : <Empty icon={empty.icon} title={empty.title} body={empty.body} testID="thread-list-empty" />}
+        ListEmptyComponent={
+          loading && !snapshot ? undefined : unreadOnly ? (
+            <Empty icon="checkmark-done-outline" title="All caught up" body="No unread conversations in this tab." testID="thread-list-empty">
+              <Button title="Show all" variant="tonal" compact onPress={() => setUnreadOnly(false)} style={{ marginTop: 14 }} testID="filter-unread-clear" />
+            </Empty>
+          ) : (
+            <Empty icon={empty.icon} title={empty.title} body={empty.body} testID="thread-list-empty" />
+          )
+        }
       />
       <PressableScale
         onPress={() => nav.navigate('Compose')}
@@ -345,6 +383,8 @@ export function MessagesScreen() {
 
 const styles = StyleSheet.create({
   filterBar: { flexDirection: 'row', alignItems: 'center', minHeight: 50, borderBottomWidth: StyleSheet.hairlineWidth, paddingLeft: 16 },
+  unreadBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  unreadChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, minHeight: 34, borderRadius: 17, borderWidth: 1 },
   cardWrap: { marginHorizontal: 12, marginBottom: CARD_GAP },
   row: { height: ROW_HEIGHT, flexDirection: 'row', alignItems: 'center' },
   rowBody: { flex: 1, marginLeft: 12, justifyContent: 'center' },

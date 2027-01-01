@@ -557,3 +557,47 @@ export function aggregateSpendSeries(txns: LedgerTxn[], granularity: Granularity
   }
   return out;
 }
+
+// ---------- Statement month opening & closing balances (v4) ----------
+
+export interface MonthBalanceResult {
+  /** Balance entering the month (same as last closing balance of the prior active month). */
+  openingPaise: number | null;
+  /** Balance at the end of the month (equals openingPaise when the month has 0 transactions). */
+  closingPaise: number | null;
+  /** Timestamp of the most recent counted transaction strictly before `monthStart` (or anchorAt fallback). */
+  lastActivityAt: number | null;
+}
+
+/**
+ * Computes exact opening and closing balances for `[monthStart, monthEnd)` by rolling backward
+ * from the account's current trusted balance (`currentBalancePaise`).
+ * Guaranteed consistent with AccountCard to the exact paisa. Returns nulls when there is no
+ * anchor balance or when the balance is stale.
+ */
+export function computeMonthBalances(
+  currentBalancePaise: number | null | undefined,
+  anchorAt: number | null | undefined,
+  stale: boolean | undefined,
+  txns: Array<{ direction: Direction; amountPaise: number; occurredAt: number; counts: boolean }>,
+  monthStart: number,
+  monthEnd: number,
+): MonthBalanceResult {
+  if (currentBalancePaise == null || stale) {
+    return { openingPaise: null, closingPaise: null, lastActivityAt: null };
+  }
+  let netAfterMonth = 0;
+  let netInMonth = 0;
+  let lastBefore: number | null = null;
+  for (const t of txns) {
+    if (!t.counts) continue;
+    const delta = t.direction === 'credit' ? t.amountPaise : -t.amountPaise;
+    if (t.occurredAt >= monthEnd) netAfterMonth += delta;
+    else if (t.occurredAt >= monthStart) netInMonth += delta;
+    else if (lastBefore == null || t.occurredAt > lastBefore) lastBefore = t.occurredAt;
+  }
+  const closingPaise = currentBalancePaise - netAfterMonth;
+  const openingPaise = closingPaise - netInMonth;
+  const lastActivityAt = lastBefore ?? (anchorAt != null && anchorAt < monthStart ? anchorAt : null);
+  return { openingPaise, closingPaise, lastActivityAt };
+}

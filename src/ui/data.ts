@@ -59,8 +59,14 @@ export interface AccountRule {
 export type AccountMatch = 'exact' | 'suffix' | 'only-candidate';
 export type SwipeAction = 'delete' | 'read' | 'archive' | 'block' | 'none';
 
-/** v2 fields that may not exist on rows yet */
-export type AccountRowV2 = AccountRow & { linkedTo?: string | null; linkAuto?: boolean | number };
+/** v2/v4 fields that may not exist on rows yet */
+export type AccountRowV2 = AccountRow & {
+  linkedTo?: string | null;
+  linkAuto?: boolean | number;
+  displayName?: string | null;
+  mergedSources?: Array<{ key: string; issuerName: string; last: string }>;
+  mergedKeys?: string[];
+};
 export type TxnRowV2 = TxnRow & { accountMatch?: string | null; account_match?: string | null; acct_edited?: number | null };
 export type ThreadRowV2 = ThreadRow & { tab?: InboxTab };
 export type MessageRowV2 = MessageRow & { isMine?: boolean | number; is_mine?: number };
@@ -286,6 +292,27 @@ export async function linkCard(cardKey: string, bankKey: string | null): Promise
   const f = fn<(c: string, b: string | null) => Promise<void>>('linkCard');
   if (!f) return false;
   await f(cardKey, bankKey);
+  return true;
+}
+
+export async function mergeAccounts(sourceKey: string, targetKey: string, displayName?: string | null): Promise<boolean> {
+  const f = fn<(s: string, t: string, name?: string | null) => Promise<void>>('mergeAccounts');
+  if (!f) return false;
+  await f(sourceKey, targetKey, displayName);
+  return true;
+}
+
+export async function unmergeAccount(sourceKey: string): Promise<boolean> {
+  const f = fn<(s: string) => Promise<void>>('unmergeAccount');
+  if (!f) return false;
+  await f(sourceKey);
+  return true;
+}
+
+export async function renameAccount(accountKey: string, displayName: string | null): Promise<boolean> {
+  const f = fn<(k: string, name: string | null) => Promise<void>>('renameAccount');
+  if (!f) return false;
+  await f(accountKey, displayName);
   return true;
 }
 

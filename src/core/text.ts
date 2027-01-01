@@ -27,7 +27,7 @@ const AMOUNT_RE =
   /(?:\b(?:rs|inr|rupees)\.?|₹)\s*:?\s*(-?\s*\d[\d,]*(?:\.\d+)?)(?:\s*\/-)?|(?<![\dXx*#•])(\d[\d,]*(?:\.\d{1,2})?)[ \t]?(?:\/-|\brs\b\.?|\binr\b|rupees)(?![\d.]*\s*\d)/gi;
 
 const BAL_BEFORE_RE =
-  /(?:\b|avl|avail\.?|available|a\/c|acct)bal(?:ance)?\b\.?(?:\s+as\s+on\s+[\w\s/:.,-]{4,24}?)?[^\d.;]{0,24}$|\bbal(?:ance)?\s+(?:in|of|for)\s+(?:your\s+|ur\s+)?(?:[a-z]+\s+){0,3}(?:a\/c|acct|account|ac)\s*(?:no\.?)?\s*[x*#]*\d{0,6}(?:\s+as\s+on\s+[\w/:.-]{6,12})?\s*(?:is|:|-)?\s*$/i;
+  /(?:\b|avl|avbl|avail\.?|available|clear|closing|cl\.?|total|net|curr(?:ent)?\.?|updated|a\/c|acct)bal(?:ance)?\b\.?(?:\s+(?:as\s+(?:on|of)|on)\s+[\w\s/:.,-]{4,24}?)?[^\d.;]{0,24}$|\bbal(?:ance)?\.?\s+(?:in|of|for)\s+(?:your\s+|ur\s+)?(?:[a-z]+\s+){0,3}(?:a\/c|acct|account|ac)\s*(?:no\.?)?\s*[x*#]*\d{0,6}(?:\s+(?:as\s+(?:on|of)|on)\s+[\w/:.-]{4,14})?\s*(?:is|:|-)?\s*$/i;
 const LIMIT_BEFORE_RE = /\b(?:limit|lmt|lim)\b\.?(?:\s+(?:is|of|now|available))?\s*[:\-]?\s*(?:is\s*)?$/i;
 const MIN_DUE_BEFORE_RE = /(?:min(?:imum)?\.?\s*(?:amount\s*|amt\.?\s*)?(?:due|payable)|mad)\s*(?:is|of|:|-)?\s*[:\-]?\s*$/i;
 const DUE_BEFORE_RE = /(?:total\s*(?:amount\s*|amt\.?\s*)?(?:due|payable|outstanding)|amount\s+due|amt\s+due|outstanding|bill(?:ed)?\s+(?:amount|amt)|total\s+due)\s*(?:is|of|:|-)?\s*[:\-]?\s*(?:for[^:]{0,12})?$/i;
