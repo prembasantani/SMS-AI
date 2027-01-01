@@ -44,6 +44,16 @@ the source of truth; the app database is a rebuildable index plus the user's edi
 - RCS chats are not available to third-party apps; turn RCS off in Google Messages before switching.
 - Backup goes through the Android share sheet / file picker (choose Drive there). No Google sign-in.
 
+## Scope
+Written from scratch. Replicates the Mezo SMS features, layout and flow (no Mezo code, name or assets),
+plus the owner's additions: account statements built from SMS, learned categories, budgets/limits with alerts.
+
+## Testing
+- Unit: `npm test` (vitest) for classifier, ledger and aggregation.
+- Browser: `npx expo start --web`, tested in a desktop browser with mobile emulation (~390x844). Web runs in
+  demo mode on data/sample-sms.json; Android-only features show an "Android only" state.
+- Android: release APK installed on an x86_64 emulator, then on the owner's phone.
+
 ## Work split
 | Stream | Owns | 
 |---|---|

@@ -1,0 +1,221 @@
+package com.prem.khata.sms
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.provider.Telephony
+import android.util.Log
+
+/** Thin layer over the system SMS provider (the source of truth). */
+object SmsStore {
+  private const val TAG = "KhataSms"
+
+  const val TYPE_INBOX = Telephony.Sms.MESSAGE_TYPE_INBOX
+  const val TYPE_SENT = Telephony.Sms.MESSAGE_TYPE_SENT
+  const val TYPE_DRAFT = Telephony.Sms.MESSAGE_TYPE_DRAFT
+  const val TYPE_OUTBOX = Telephony.Sms.MESSAGE_TYPE_OUTBOX
+  const val TYPE_FAILED = Telephony.Sms.MESSAGE_TYPE_FAILED
+  const val TYPE_QUEUED = Telephony.Sms.MESSAGE_TYPE_QUEUED
+
+  data class Row(
+    val id: Long,
+    val threadId: Long,
+    val address: String,
+    val body: String,
+    val date: Long,
+    val read: Boolean,
+    val type: Int,
+    val subId: Int,
+  )
+
+  fun isDefault(context: Context): Boolean =
+    Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
+
+  fun insertInbox(
+    context: Context,
+    address: String,
+    body: String,
+    dateSent: Long,
+    subId: Int,
+    serviceCenter: String?,
+    protocol: Int?,
+    replyPathPresent: Boolean?,
+  ): Uri? {
+    val values = ContentValues().apply {
+      put(Telephony.Sms.ADDRESS, address)
+      put(Telephony.Sms.BODY, body)
+      put(Telephony.Sms.DATE, System.currentTimeMillis())
+      if (dateSent > 0) put(Telephony.Sms.DATE_SENT, dateSent)
+      put(Telephony.Sms.READ, 0)
+      put(Telephony.Sms.SEEN, 0)
+      put(Telephony.Sms.TYPE, TYPE_INBOX)
+      if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+      serviceCenter?.let { put(Telephony.Sms.SERVICE_CENTER, it) }
+      protocol?.let { put(Telephony.Sms.PROTOCOL, it) }
+      replyPathPresent?.let { put(Telephony.Sms.REPLY_PATH_PRESENT, if (it) 1 else 0) }
+    }
+    return try {
+      context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+    } catch (e: Exception) {
+      Log.e(TAG, "inbox insert failed", e)
+      null
+    }
+  }
+
+  fun insertOutbox(context: Context, address: String, body: String, subId: Int): Uri? {
+    val values = ContentValues().apply {
+      put(Telephony.Sms.ADDRESS, address)
+      put(Telephony.Sms.BODY, body)
+      put(Telephony.Sms.DATE, System.currentTimeMillis())
+      put(Telephony.Sms.READ, 1)
+      put(Telephony.Sms.SEEN, 1)
+      put(Telephony.Sms.TYPE, TYPE_OUTBOX)
+      if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+    }
+    return try {
+      context.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, values)
+    } catch (e: Exception) {
+      Log.e(TAG, "outbox insert failed", e)
+      null
+    }
+  }
+
+  /** Returns rows changed. [onlyIfType] guards against overwriting a FAILED with SENT. */
+  fun setType(context: Context, uri: Uri, type: Int, errorCode: Int? = null, onlyIfType: Int? = null, notType: Int? = null): Int {
+    val values = ContentValues().apply {
+      put(Telephony.Sms.TYPE, type)
+      errorCode?.let { put(Telephony.Sms.ERROR_CODE, it) }
+    }
+    val where = mutableListOf<String>()
+    val args = mutableListOf<String>()
+    onlyIfType?.let { where += "${Telephony.Sms.TYPE}=?"; args += it.toString() }
+    notType?.let { where += "${Telephony.Sms.TYPE}!=?"; args += it.toString() }
+    return try {
+      context.contentResolver.update(uri, values, where.joinToString(" AND ").ifEmpty { null }, args.toTypedArray().ifEmpty { null })
+    } catch (e: Exception) {
+      Log.e(TAG, "type update failed", e)
+      0
+    }
+  }
+
+  private val PROJECTION = arrayOf(
+    Telephony.Sms._ID,
+    Telephony.Sms.THREAD_ID,
+    Telephony.Sms.ADDRESS,
+    Telephony.Sms.BODY,
+    Telephony.Sms.DATE,
+    Telephony.Sms.READ,
+    Telephony.Sms.TYPE,
+  )
+
+  fun query(context: Context, selection: String?, args: Array<String>?, limit: Int): List<Row> {
+    val out = ArrayList<Row>()
+    // sub_id is not on every OEM build; ask for it only if the provider has it.
+    val projection = if (hasSubIdColumn(context)) PROJECTION + Telephony.Sms.SUBSCRIPTION_ID else PROJECTION
+    context.contentResolver.query(
+      Telephony.Sms.CONTENT_URI, projection, selection, args, "${Telephony.Sms.DATE} DESC"
+    )?.use { c ->
+      val iSub = c.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+      while (c.moveToNext() && out.size < limit) {
+        out += Row(
+          id = c.getLong(0),
+          threadId = c.getLong(1),
+          address = c.getString(2).orEmpty(),
+          body = c.getString(3).orEmpty(),
+          date = c.getLong(4),
+          read = c.getInt(5) != 0,
+          type = c.getInt(6),
+          subId = if (iSub >= 0 && !c.isNull(iSub)) c.getInt(iSub) else -1,
+        )
+      }
+    }
+    return out
+  }
+
+  @Volatile private var subIdColumn: Boolean? = null
+
+  private fun hasSubIdColumn(context: Context): Boolean {
+    subIdColumn?.let { return it }
+    val has = try {
+      context.contentResolver.query(
+        Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms._ID, Telephony.Sms.SUBSCRIPTION_ID), "0", null, null
+      )?.use { true } ?: false
+    } catch (e: Exception) {
+      false
+    }
+    subIdColumn = has
+    return has
+  }
+
+  fun byUri(context: Context, uri: Uri): Row? {
+    val id = try { ContentUris.parseId(uri) } catch (e: Exception) { -1L }
+    if (id <= 0) return null
+    return query(context, "${Telephony.Sms._ID}=?", arrayOf(id.toString()), 1).firstOrNull()
+  }
+
+  fun unreadInbox(context: Context, threadId: Long, limit: Int): List<Row> =
+    query(
+      context,
+      "${Telephony.Sms.THREAD_ID}=? AND ${Telephony.Sms.READ}=0 AND ${Telephony.Sms.TYPE}=$TYPE_INBOX",
+      arrayOf(threadId.toString()),
+      limit,
+    )
+
+  fun markThreadRead(context: Context, threadId: Long): Int {
+    val values = ContentValues().apply {
+      put(Telephony.Sms.READ, 1)
+      put(Telephony.Sms.SEEN, 1)
+    }
+    return try {
+      context.contentResolver.update(
+        Telephony.Sms.CONTENT_URI, values,
+        "${Telephony.Sms.THREAD_ID}=? AND (${Telephony.Sms.READ}=0 OR ${Telephony.Sms.SEEN}=0)",
+        arrayOf(threadId.toString()),
+      )
+    } catch (e: Exception) {
+      Log.w(TAG, "markThreadRead failed", e)
+      0
+    }
+  }
+
+  fun markRead(context: Context, id: Long) {
+    val values = ContentValues().apply {
+      put(Telephony.Sms.READ, 1)
+      put(Telephony.Sms.SEEN, 1)
+    }
+    try {
+      context.contentResolver.update(ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, id), values, null, null)
+    } catch (e: Exception) {
+      Log.w(TAG, "markRead failed", e)
+    }
+  }
+
+  /** Only effective while this app is the default SMS app. */
+  fun delete(context: Context, ids: List<Long>): Int {
+    if (ids.isEmpty() || !isDefault(context)) return 0
+    var total = 0
+    ids.chunked(200).forEach { chunk ->
+      total += try {
+        context.contentResolver.delete(
+          Telephony.Sms.CONTENT_URI,
+          "${Telephony.Sms._ID} IN (${chunk.joinToString(",") { "?" }})",
+          chunk.map { it.toString() }.toTypedArray(),
+        )
+      } catch (e: Exception) {
+        Log.e(TAG, "delete failed", e)
+        0
+      }
+    }
+    return total
+  }
+
+  fun typeName(type: Int): String? = when (type) {
+    TYPE_INBOX -> "inbox"
+    TYPE_SENT -> "sent"
+    TYPE_OUTBOX, TYPE_QUEUED -> "outbox"
+    TYPE_FAILED -> "failed"
+    TYPE_DRAFT -> "draft"
+    else -> null
+  }
+}

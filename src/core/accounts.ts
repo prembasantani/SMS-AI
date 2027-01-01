@@ -1,0 +1,189 @@
+/**
+ * Finds the user's own account in a message. Ledger rules 3-5: the account is issuer + last digits + kind,
+ * the issuer comes from the sender id first and the body second, payee banks never create accounts, and
+ * digits are only ever taken from a masked number or a number written right after an account/card word.
+ */
+import type { AccountKind, AccountRef } from './types';
+import { type Issuer, issuersInText } from './senders';
+
+export type MentionKind = 'account' | 'card' | 'credit_card' | 'debit_card' | 'loan' | 'other';
+
+export interface Mention {
+  index: number;
+  end: number;
+  last: string;
+  kind: MentionKind;
+  score: number; // > 0 own, < 0 someone else's
+  /** bank named right in front of the number ("HDFC Bank A/C *1234") */
+  namedIssuer: Issuer | null;
+}
+
+// keyword + filler + number
+const KEYWORD_MENTION_RE =
+  /\b(a\/c|a\/c\.|ac|acct|acc|account|card|cc)(?:\s*(?:no|number|num|nos)\.?)?(?:\s*(?:ending|ends)(?:\s*(?:with|in|:))?)?(?:\s*(?:last\s*\d\s*digits?|no\.?))?\s*[:\-#]?\s*((?:\d{0,6}[x*#•]{1,}[x*#•\s.]*)?\d{3,6}|\d{7,18})(?![\d,]*\d|\.\d)/gi;
+// bare masked number: XX1234, **1234, 4315XXXXXXXX1234, X1234 (needs at least 2 mask chars when bare)
+const MASKED_RE = /(?<![A-Za-z0-9])(\d{0,6}[Xx*#•]{2,}[Xx*#•\s]*\d{3,6})(?![\d,]*\d|\.\d)/g;
+const ENDING_RE = /\bending(?:\s+(?:with|in))?\s*[:\-]?\s*(\d{3,6})\b/gi;
+
+const OWN_BEFORE_RE = /\b(?:your|ur|yr|my|own)\b[^.;]{0,26}$/i;
+const SELF_BEFORE_RE = /\b(?:to|into)\s+(?:your\s+|ur\s+)?(?:self|own|other|linked)\b[^.;]{0,16}$/i;
+const LOAN_BEFORE_RE = /\b(?:loan|lan|emi)\b[^.;]{0,14}$/i;
+const TO_BEFORE_RE = /\b(?:to|beneficiary|benef\.?|bene|payee|towards|favou?ring|in favou?r of|trf to|transferred to)\b[^.;]{0,24}$/i;
+const FROM_BEFORE_RE = /\b(?:from|by|remitter|sender|frm)\b[^.;]{0,24}$/i;
+const CREDIT_TO_RE = /\b(?:credited|deposited|received|added)\b[^.;]{0,12}\b(?:to|in|into)\b[^.;]{0,24}$/i;
+const DEBIT_FROM_RE = /\b(?:debited|withdrawn|deducted|spent|paid|sent)\b[^.;]{0,12}\b(?:from|on|using|via)\b[^.;]{0,24}$/i;
+
+function lastDigits(num: string): string {
+  const d = num.replace(/\D/g, '');
+  return d.length > 4 ? d.slice(-4) : d;
+}
+
+function kindFromContext(keyword: string, before: string): MentionKind {
+  const k = keyword.toLowerCase();
+  const near = before.slice(-24).toLowerCase();
+  if (/\bloan\b|\blan\b/.test(near)) return 'loan';
+  if (/\b(?:forex|prepaid|gift|travel|fastag)\s+card\s*$/.test(near + k)) return 'other';
+  if (k === 'card' || k === 'cc') {
+    if (/credit\s*$/.test(near) || k === 'cc') return 'credit_card';
+    if (/debit\s*$/.test(near) || /\b(?:atm|debit)\b/.test(near)) return 'debit_card';
+    return 'card';
+  }
+  if (/credit card\s*$/.test(near)) return 'credit_card';
+  return 'account';
+}
+
+export function findMentions(text: string, direction: 'debit' | 'credit' | null, senderIssuer: Issuer | null): Mention[] {
+  const out: Mention[] = [];
+  const spans: Array<[number, number]> = [];
+  const named = issuersInText(text);
+  const add = (index: number, end: number, num: string, kind: MentionKind) => {
+    if (spans.some(([a, b]) => index < b && end > a)) return;
+    spans.push([index, end]);
+    const last = lastDigits(num);
+    const before = text.slice(Math.max(0, index - 48), index);
+    const after = text.slice(end, end + 24);
+    let score = 0;
+    const issuerNear = named.find((n) => n.end <= index && index - n.end <= 22 && !/[.;]/.test(text.slice(n.end, index)));
+    if (OWN_BEFORE_RE.test(before)) score += 3;
+    // "to your own a/c": ours, but the destination, not the account a debit alert is about
+    if (SELF_BEFORE_RE.test(before)) score -= direction === 'credit' ? 0 : 5;
+    if (kind === 'loan' || LOAN_BEFORE_RE.test(before)) kind = 'loan';
+    if (direction === 'debit') {
+      if (DEBIT_FROM_RE.test(before)) score += 2;
+      else if (TO_BEFORE_RE.test(before) && !OWN_BEFORE_RE.test(before.slice(-14))) score -= 3;
+      else if (FROM_BEFORE_RE.test(before)) score += 1;
+    } else if (direction === 'credit') {
+      if (CREDIT_TO_RE.test(before)) score += 2;
+      else if (FROM_BEFORE_RE.test(before) && !OWN_BEFORE_RE.test(before.slice(-14))) score -= 3;
+      else if (TO_BEFORE_RE.test(before) && /\btowards\b[^.;]{0,20}$/i.test(before)) score += 1;
+    }
+    if (/^\s*(?:is\s+|has been\s+|was\s+)?(?:debited|credited|dr|cr)\b/i.test(after)) score += 2;
+    if (issuerNear && senderIssuer && issuerNear.issuer.id !== senderIssuer.id && !senderIssuer.upiApp) score -= 4;
+    if (issuerNear && senderIssuer && issuerNear.issuer.id === senderIssuer.id) score += 1;
+    out.push({ index, end, last, kind, score, namedIssuer: issuerNear?.issuer ?? null });
+  };
+
+  KEYWORD_MENTION_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = KEYWORD_MENTION_RE.exec(text))) {
+    const before = text.slice(Math.max(0, m.index - 40), m.index);
+    const numStart = m.index + m[0].length - m[2].length;
+    add(numStart, m.index + m[0].length, m[2], kindFromContext(m[1], before));
+  }
+  MASKED_RE.lastIndex = 0;
+  while ((m = MASKED_RE.exec(text))) {
+    const before = text.slice(Math.max(0, m.index - 40), m.index);
+    const kind: MentionKind = /\bcredit\s+card\b[^.;]{0,16}$/i.test(before)
+      ? 'credit_card'
+      : /\bdebit\s+card\b[^.;]{0,16}$/i.test(before)
+        ? 'debit_card'
+        : /\bcard\b[^.;]{0,16}$/i.test(before)
+          ? 'card'
+          : /\bloan\b[^.;]{0,16}$/i.test(before)
+            ? 'loan'
+            : 'account';
+    add(m.index, m.index + m[0].length, m[1], kind);
+  }
+  ENDING_RE.lastIndex = 0;
+  while ((m = ENDING_RE.exec(text))) {
+    const before = text.slice(Math.max(0, m.index - 40), m.index);
+    const kind: MentionKind = /\bcredit\s+card\b/i.test(before) ? 'credit_card' : /\bdebit\s+card\b/i.test(before) ? 'debit_card' : /\bcard\b/i.test(before) ? 'card' : 'account';
+    add(m.index + m[0].length - m[1].length, m.index + m[0].length, m[1], kind);
+  }
+  out.sort((a, b) => a.index - b.index);
+  return out;
+}
+
+export function makeRef(issuer: Issuer, kind: AccountKind, last: string): AccountRef {
+  return { key: `${issuer.id}:${kind}:${last}`, issuerId: issuer.id, issuerName: issuer.name, kind, last };
+}
+
+export interface ResolveInput {
+  text: string;
+  direction: 'debit' | 'credit' | null;
+  senderIssuer: Issuer | null;
+  /** alphanumeric sender that is neither a known issuer nor a known non-bank sender */
+  senderUnknown: boolean;
+  /** body hints that a "card" is a credit card (available limit stated, "spent") */
+  creditCardHints: boolean;
+}
+
+export interface Resolved {
+  account: AccountRef | null;
+  /** an own mention exists but is a debit card or loan, or could not be tied to an issuer */
+  unresolvedReason: string | null;
+}
+
+function signatureIssuer(text: string): Issuer | null {
+  const tail = text.slice(-40);
+  const hits = issuersInText(tail);
+  if (hits.length && /^[\s\-–,.]*(?:regards,?|team|thanks?,?|-)?[\s\-–]*$/i.test(tail.slice(0, hits[hits.length - 1].index).slice(-12)))
+    return hits[hits.length - 1].issuer;
+  // "... -SBI" / "- Axis Bank"
+  const m = /[-–]\s*([A-Za-z ]{2,30})\.?\s*$/.exec(text);
+  if (m) {
+    const h = issuersInText(m[1]);
+    if (h.length) return h[0].issuer;
+  }
+  return null;
+}
+
+/** Picks the account the alert is about, or null (needs review). Never invents one. */
+export function resolveAccount(inp: ResolveInput): Resolved {
+  const { text, direction, senderIssuer, senderUnknown, creditCardHints } = inp;
+  const mentions = findMentions(text, direction, senderIssuer);
+  const own = mentions.filter((x) => x.score >= 0 && x.kind !== 'other').sort((a, b) => b.score - a.score || a.index - b.index);
+
+  // wallets without a number
+  const walletWord = /\bwallet\b|\bamazon pay balance\b|\bpaytm balance\b|\bmobikwik balance\b|\bola money\b/i.test(text);
+
+  for (const m of own) {
+    if (m.kind === 'loan') continue;
+    let issuer: Issuer | null = null;
+    if (senderIssuer && !senderIssuer.upiApp) issuer = senderIssuer;
+    else if (senderIssuer?.upiApp || senderUnknown) issuer = m.namedIssuer ?? (senderUnknown ? signatureIssuer(text) : null);
+    if (!issuer) return { account: null, unresolvedReason: 'no issuer for account' };
+
+    let kind: AccountKind | null = null;
+    if (m.kind === 'debit_card') return { account: null, unresolvedReason: 'debit card number is not an account number' };
+    if (m.kind === 'credit_card') kind = 'credit_card';
+    else if (m.kind === 'card') {
+      if (issuer.kinds.length === 1 && issuer.kinds[0] === 'credit_card') kind = 'credit_card';
+      else if (issuer.kinds.includes('credit_card') && creditCardHints) kind = 'credit_card';
+      else return { account: null, unresolvedReason: 'card type unclear' };
+    } else {
+      // a/c, account, bare masked number
+      if (issuer.kinds.includes('bank')) kind = 'bank';
+      else if (issuer.kinds.includes('credit_card')) kind = 'credit_card';
+      else if (issuer.kinds.includes('wallet')) kind = 'wallet';
+    }
+    if (!kind || !issuer.kinds.includes(kind)) return { account: null, unresolvedReason: 'issuer does not offer this kind' };
+    return { account: makeRef(issuer, kind, m.last), unresolvedReason: null };
+  }
+
+  if (senderIssuer && senderIssuer.kinds.includes('wallet') && !senderIssuer.upiApp && (walletWord || senderIssuer.kinds[0] === 'wallet')) {
+    if (walletWord || !mentions.length) return { account: makeRef(senderIssuer, 'wallet', ''), unresolvedReason: null };
+  }
+  if (senderIssuer?.upiApp && walletWord) return { account: makeRef(senderIssuer, 'wallet', ''), unresolvedReason: null };
+  return { account: null, unresolvedReason: mentions.length ? 'only payee accounts found' : 'no account number' };
+}

@@ -1,0 +1,33 @@
+import type { NavigatorScreenParams } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+
+export type TabParamList = {
+  Messages: undefined;
+  Money: undefined;
+  Reminders: undefined;
+  Budgets: undefined;
+};
+
+export type RootStackParamList = {
+  Onboarding: undefined;
+  Tabs: NavigatorScreenParams<TabParamList> | undefined;
+  Thread: { key: string; address?: string; name?: string };
+  Compose: { address?: string; body?: string } | undefined;
+  Search: undefined;
+  Statement: { accountKey: string };
+  Category: { categoryId: string; monthStart: number };
+  NeedsReview: undefined;
+  Cash: { id?: string } | undefined;
+  Settings: undefined;
+  Blocked: undefined;
+};
+
+export type RootProps<K extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, K>;
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace ReactNavigation {
+    // eslint-disable-next-line @typescript-eslint/no-empty-object-type
+    interface RootParamList extends RootStackParamList {}
+  }
+}
