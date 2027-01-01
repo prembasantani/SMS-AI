@@ -60,7 +60,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
       if (code != null) {
         Notifier.showOtp(context, messageId, threadId, address, body, code, date)
       } else {
-        Notifier.showMessage(context, threadId, address, body, date)
+        Notifier.showMessage(context, threadId, address, body, date, subId)
       }
     }
 

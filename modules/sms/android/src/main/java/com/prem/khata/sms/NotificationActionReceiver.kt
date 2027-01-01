@@ -1,15 +1,22 @@
 package com.prem.khata.sms
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PersistableBundle
+import android.telephony.SubscriptionManager
+import android.util.Log
 import android.widget.Toast
+import androidx.core.app.RemoteInput
+import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 
-/** Notification buttons. Not exported; runs even when the app UI/JS is not running. */
+/** Notification buttons & inline reply. Not exported; runs even when the app UI/JS is not running. */
 class NotificationActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val app = context.applicationContext
@@ -46,15 +53,87 @@ class NotificationActionReceiver : BroadcastReceiver() {
         Notifier.cancelThread(app, threadId)
         Bridge.emit(Bridge.EVENT_CHANGED)
       }
+      ACTION_REPLY -> {
+        val replyText = InlineReply.normalizeReplyText(
+          RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REPLY_TEXT),
+        ) ?: return
+        val address = intent.getStringExtra(EXTRA_ADDRESS).orEmpty()
+        if (!InlineReply.canReplyTo(address)) return
+        val incomingSubId = intent.getIntExtra(EXTRA_SUB_ID, -1)
+        val token = intent.getStringExtra(EXTRA_REPLY_TOKEN).orEmpty()
+        val dedupeKey = "$threadId|$token|$replyText"
+        synchronized(RECENT_REPLIES) {
+          if (!InlineReply.claimKey(RECENT_REPLIES, dedupeKey)) return
+        }
+        val pending = goAsync()
+        REPLY_EXECUTOR.execute {
+          try {
+            handleInlineReply(app, threadId, address, replyText, incomingSubId)
+          } catch (e: Exception) {
+            Log.e(TAG, "inline reply failed", e)
+            Notifier.ensureChannels(app)
+            Notifier.showSendFailed(app, address, threadId.takeIf { it > 0 })
+          } finally {
+            pending.finish()
+          }
+        }
+      }
     }
   }
 
+  private fun handleInlineReply(app: Context, threadId: Long, address: String, replyText: String, incomingSubId: Int) {
+    if (!SmsStore.isDefault(app)) {
+      Notifier.cancelThread(app, threadId)
+      return
+    }
+    if (ContextCompat.checkSelfPermission(app, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+      Notifier.cancelThread(app, threadId)
+      Notifier.ensureChannels(app)
+      Notifier.showSendFailed(app, address, threadId.takeIf { it > 0 })
+      return
+    }
+    val threadLastSub = if (threadId > 0) {
+      try {
+        val sentSub = SmsStore.query(
+          app,
+          "${android.provider.Telephony.Sms.THREAD_ID}=? AND ${android.provider.Telephony.Sms.TYPE} IN (${SmsStore.TYPE_SENT},${SmsStore.TYPE_OUTBOX},${SmsStore.TYPE_FAILED})",
+          arrayOf(threadId.toString()),
+          1,
+        ).firstOrNull()?.subId ?: -1
+        if (sentSub >= 0) sentSub else {
+          SmsStore.query(app, "${android.provider.Telephony.Sms.THREAD_ID}=?", arrayOf(threadId.toString()), 1)
+            .firstOrNull()?.subId ?: -1
+        }
+      } catch (_: Exception) { -1 }
+    } else -1
+    val defaultSub = try {
+      SubscriptionManager.getDefaultSmsSubscriptionId().let {
+        if (it >= 0 && it != SubscriptionManager.INVALID_SUBSCRIPTION_ID) it else -1
+      }
+    } catch (_: Exception) { -1 }
+
+    val subId = InlineReply.chooseSubId(threadLastSub, incomingSubId, defaultSub)
+    SmsSender.send(app, address, replyText, subId)
+    if (threadId > 0) SmsStore.markThreadRead(app, threadId)
+    Notifier.cancelThread(app, threadId)
+    Bridge.emit(Bridge.EVENT_CHANGED)
+  }
+
   companion object {
+    private const val TAG = "KhataSms"
+    private val REPLY_EXECUTOR = Executors.newSingleThreadExecutor()
+    private val RECENT_REPLIES = LinkedHashSet<String>()
+
     const val ACTION_COPY = "com.prem.khata.sms.COPY"
     const val ACTION_DELETE = "com.prem.khata.sms.DELETE"
     const val ACTION_MARK_READ = "com.prem.khata.sms.MARK_READ"
+    const val ACTION_REPLY = "com.prem.khata.sms.REPLY"
+    const val KEY_REPLY_TEXT = "reply_text"
     const val EXTRA_CODE = "code"
     const val EXTRA_MESSAGE_ID = "messageId"
     const val EXTRA_THREAD_ID = "threadId"
+    const val EXTRA_ADDRESS = "address"
+    const val EXTRA_SUB_ID = "subId"
+    const val EXTRA_REPLY_TOKEN = "replyToken"
   }
 }

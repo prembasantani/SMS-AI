@@ -337,6 +337,22 @@ export interface SearchHit {
   name: string;
   body: string;
   date: number;
+  read?: number;
+}
+
+export interface SearchOptions {
+  unreadOnly?: boolean;
+  threadKey?: string | null;
+  fromDate?: number | null;
+  toDate?: number | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SearchPage {
+  items: SearchHit[];
+  total: number;
+  hasMore: boolean;
 }
 
 function likeArg(q: string): string {
@@ -354,16 +370,84 @@ export async function searchThreads(q: string): Promise<ThreadRow[]> {
 }
 
 export async function searchMessages(q: string): Promise<SearchHit[]> {
-  const like = likeArg(q.trim());
-  return db().getAllAsync<SearchHit>(
-    `SELECT m.id, m.thread_key, COALESCE(c.name, t.sender_name, m.address) AS name, m.body, m.date
-     FROM messages m
-     LEFT JOIN threads t ON t.key = m.thread_key
-     LEFT JOIN contacts c ON c.key = m.thread_key
-     WHERE m.body LIKE ? ESCAPE '\\'
-     ORDER BY m.date DESC LIMIT 200`,
-    like,
+  const page = await searchMessagesPaged(q, { limit: 200, offset: 0 });
+  return page.items;
+}
+
+/**
+ * Filtered, paginated message search with no 200-message cap.
+ * Supports empty query when scoped to a filter (unread, threadKey, date range).
+ */
+export async function searchMessagesPaged(q: string, opts: SearchOptions = {}): Promise<SearchPage> {
+  const clauses: string[] = [];
+  const args: (string | number)[] = [];
+  const trimmed = q.trim();
+  if (trimmed.length > 0) {
+    clauses.push(`m.body LIKE ? ESCAPE '\\'`);
+    args.push(likeArg(trimmed));
+  }
+  if (opts.unreadOnly) clauses.push('m.read = 0');
+  if (opts.threadKey) {
+    clauses.push('m.thread_key = ?');
+    args.push(opts.threadKey);
+  }
+  if (opts.fromDate != null) {
+    clauses.push('m.date >= ?');
+    args.push(opts.fromDate);
+  }
+  if (opts.toDate != null) {
+    clauses.push('m.date < ?');
+    args.push(opts.toDate);
+  }
+  if (clauses.length === 0) return { items: [], total: 0, hasMore: false };
+  const where = clauses.join(' AND ');
+  const limit = Math.max(1, Math.min(200, Math.floor(opts.limit ?? 50)));
+  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+
+  const [countRow, items] = await Promise.all([
+    db().getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM messages m WHERE ${where}`, ...args),
+    db().getAllAsync<SearchHit>(
+      `SELECT m.id, m.thread_key, COALESCE(c.name, t.sender_name, m.address) AS name, m.body, m.date, m.read
+       FROM messages m
+       LEFT JOIN threads t ON t.key = m.thread_key
+       LEFT JOIN contacts c ON c.key = m.thread_key
+       WHERE ${where}
+       ORDER BY m.date DESC LIMIT ? OFFSET ?`,
+      ...args,
+      limit,
+      offset,
+    ),
+  ]);
+  const total = countRow?.n ?? items.length;
+  return { items, total, hasMore: offset + items.length < total };
+}
+
+/** Returns matching message IDs within a single conversation (newest first, matching FlatList order). */
+export async function searchThreadMatches(threadKey: string, q: string): Promise<string[]> {
+  const trimmed = q.trim();
+  if (!trimmed) return [];
+  const rows = await db().getAllAsync<{ id: string }>(
+    `SELECT id FROM messages WHERE thread_key = ? AND body LIKE ? ESCAPE '\\' ORDER BY date DESC`,
+    threadKey,
+    likeArg(trimmed),
   );
+  return rows.map((r) => r.id);
+}
+
+/** Computes how many newest messages in `threadKey` must be loaded to include `messageId`. */
+export async function messageWindowForTarget(threadKey: string, messageId: string, minLimit = 100): Promise<number> {
+  const target = await db().getFirstAsync<{ date: number }>(
+    'SELECT date FROM messages WHERE thread_key = ? AND id = ?',
+    threadKey,
+    messageId,
+  );
+  if (!target) return minLimit;
+  const row = await db().getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM messages WHERE thread_key = ? AND date >= ?',
+    threadKey,
+    target.date,
+  );
+  return Math.max(minLimit, (row?.n ?? 0) + 20);
 }
 
 // ---------- blocked ----------

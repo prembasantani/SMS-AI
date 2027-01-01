@@ -19,7 +19,7 @@ describe('theme contrast invariants', () => {
   it('ensures every theme × mode × accent has readable on* foreground tokens', () => {
     const modes = ['light', 'dark'] as const;
     const themes = listThemes();
-    expect(themes.length).toBe(4);
+    expect(themes.length).toBe(6);
     for (const def of themes) {
       for (const mode of modes) {
         for (const accent of def.accents) {

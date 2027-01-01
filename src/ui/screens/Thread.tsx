@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
-import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Animated, FlatList, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHeaderHeight } from '@react-navigation/elements';
@@ -7,7 +7,18 @@ import Svg, { Path } from 'react-native-svg';
 
 import { useLive } from '../../db/events';
 import { native, smsAvailable, type SimInfo } from '../../db/native';
-import { deleteMessages, deleteThread, getThread, listMessages, markThreadRead, retryMessage, setBlocked, type MessageRow } from '../../db/repo';
+import {
+  deleteMessages,
+  deleteThread,
+  getThread,
+  listMessages,
+  markThreadRead,
+  messageWindowForTarget,
+  retryMessage,
+  searchThreadMatches,
+  setBlocked,
+  type MessageRow,
+} from '../../db/repo';
 import { syncNow } from '../../db/sync';
 import { Avatar, categoryOf, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow } from '../components';
 import { isMine } from '../data';
@@ -55,10 +66,11 @@ function ThreadTitle({ name, seed, isPhone, address }: { name: string; seed: str
 }
 
 export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
-  const { key } = route.params;
+  const { key, highlightMessageId, searchQuery } = route.params;
   const { colors, deco } = useTheme();
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
+  const listRef = useRef<FlatList<MessageRow>>(null);
   const [limit, setLimit] = useState(PAGE);
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState<MessageRow | null>(null);
@@ -68,6 +80,11 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [sims, setSims] = useState<SimInfo[]>([]);
   const [subId, setSubId] = useState<number>(-1);
+  const [activeTargetId, setActiveTargetId] = useState<string | null>(highlightMessageId ?? null);
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [matches, setMatches] = useState<string[]>([]);
+  const [matchBarDismissed, setMatchBarDismissed] = useState(false);
+  const scrolledForRef = useRef<string | null>(null);
 
   const { data: thread } = useLive(() => getThread(key), [key], ['messages', 'blocked']);
   const { data: messages } = useLive(() => listMessages(key, limit), [key, limit], ['messages', 'money']);
@@ -79,11 +96,89 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const canSend = smsAvailable() && isPhone && !isDemo;
   const Ornament = deco.Ornament;
 
+  // Reset jump target when route params change (e.g. returning from in-thread Search).
+  useEffect(() => {
+    setActiveTargetId(highlightMessageId ?? null);
+    setMatchBarDismissed(false);
+    scrolledForRef.current = null;
+  }, [key, highlightMessageId, searchQuery]);
+
+  // Load all matching message IDs (newest-first, same order as inverted FlatList) when searching.
+  useEffect(() => {
+    const q = searchQuery?.trim();
+    if (!q) {
+      setMatches([]);
+      return;
+    }
+    let alive = true;
+    void searchThreadMatches(key, q).then((ids) => {
+      if (alive) setMatches(ids);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [key, searchQuery]);
+
+  // Ensure enough history is loaded for the targeted message (even older than page 1).
+  useEffect(() => {
+    if (!activeTargetId) return;
+    let alive = true;
+    void messageWindowForTarget(key, activeTargetId, PAGE).then((needed) => {
+      if (alive && needed > limit) setLimit(needed);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [key, activeTargetId, limit]);
+
+  // Scroll to the targeted message once it is present in the loaded slice and briefly highlight it.
+  useEffect(() => {
+    if (!activeTargetId || !messages?.length) return;
+    if (scrolledForRef.current === activeTargetId) return;
+    const idx = messages.findIndex((m) => m.id === activeTargetId);
+    if (idx < 0) return;
+    scrolledForRef.current = activeTargetId;
+    setFlashId(activeTargetId);
+    const frame = requestAnimationFrame(() => {
+      listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
+    });
+    const timer = setTimeout(() => {
+      setFlashId((cur) => (cur === activeTargetId ? null : cur));
+    }, 2600);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [activeTargetId, messages]);
+
+  const matchIdx = useMemo(() => {
+    if (!activeTargetId || matches.length === 0) return -1;
+    return matches.indexOf(activeTargetId);
+  }, [activeTargetId, matches]);
+
+  const jumpToMatch = useCallback((nextIdx: number) => {
+    if (matches.length === 0) return;
+    const clamped = ((nextIdx % matches.length) + matches.length) % matches.length;
+    const target = matches[clamped];
+    scrolledForRef.current = null;
+    setActiveTargetId(target);
+  }, [matches]);
+
   useLayoutEffect(() => {
     navigation.setOptions({
       title: name,
       headerTitle: () => <ThreadTitle name={name} seed={key} isPhone={isPhone} address={address} />,
-      headerRight: () => <IconButton icon="ellipsis-vertical" label="Conversation options" onPress={() => setMenuOpen(true)} testID="thread-menu" />,
+      headerRight: () => (
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <IconButton
+            icon="search-outline"
+            label="Search in conversation"
+            onPress={() => navigation.navigate('Search', { threadKey: key, threadName: name })}
+            testID="thread-search"
+          />
+          <IconButton icon="ellipsis-vertical" label="Conversation options" onPress={() => setMenuOpen(true)} testID="thread-menu" />
+        </View>
+      ),
     });
   }, [navigation, name, key, isPhone, address]);
 
@@ -127,6 +222,7 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const renderItem = useCallback(
     ({ item, index }: { item: MessageRow; index: number }) => {
       const pos = positionOf(messages ?? [], index);
+      const highlighted = item.id === flashId || (!!searchQuery && !matchBarDismissed && item.id === activeTargetId);
       return (
         <View>
           {pos.day ? (
@@ -137,11 +233,11 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
               </View>
             </View>
           ) : null}
-          <Bubble m={item} pos={pos} onLongPress={onLongPress} onCopyOtp={onCopyOtp} onOpenTxn={onOpenTxn} />
+          <Bubble m={item} pos={pos} highlighted={highlighted} onLongPress={onLongPress} onCopyOtp={onCopyOtp} onOpenTxn={onOpenTxn} />
         </View>
       );
     },
-    [messages, colors, Ornament, onLongPress, onCopyOtp, onOpenTxn],
+    [messages, colors, Ornament, flashId, searchQuery, matchBarDismissed, activeTargetId, onLongPress, onCopyOtp, onOpenTxn],
   );
 
   const simLabel = useMemo(() => {
@@ -151,17 +247,54 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
 
   const hasText = text.trim().length > 0;
   const sendScale = useSpringValue(hasText ? 1 : 0.82, { damping: 14, stiffness: 300 });
+  const showMatchBar = !!searchQuery && matches.length > 0 && !matchBarDismissed;
 
   return (
     <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-thread">
+      {showMatchBar ? (
+        <View style={[styles.matchBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]} testID="thread-match-bar">
+          <Ionicons name="search-outline" size={16} color={colors.primary} />
+          <Text style={{ flex: 1, color: colors.text, fontSize: 13, fontWeight: '600', marginLeft: 8 }} numberOfLines={1}>
+            {matchIdx >= 0 ? `Match ${matchIdx + 1} of ${matches.length}` : `${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`} for “{searchQuery}”
+          </Text>
+          <IconButton
+            icon="chevron-up"
+            label="Older match"
+            onPress={() => jumpToMatch(matchIdx >= 0 ? matchIdx + 1 : 0)}
+            testID="thread-match-prev"
+          />
+          <IconButton
+            icon="chevron-down"
+            label="Newer match"
+            onPress={() => jumpToMatch(matchIdx >= 0 ? matchIdx - 1 : matches.length - 1)}
+            testID="thread-match-next"
+          />
+          <IconButton
+            icon="close"
+            label="Close search matches"
+            onPress={() => {
+              setMatchBarDismissed(true);
+              setFlashId(null);
+            }}
+            testID="thread-match-close"
+          />
+        </View>
+      ) : null}
       {thread?.blocked ? (
         <Notice icon="ban-outline" text="This sender is blocked. New messages are kept but do not notify." action="Unblock" onAction={() => void setBlocked(key, false)} tone="warn" testID="thread-blocked" />
       ) : null}
       <FlatList
+        ref={listRef}
         inverted
         data={messages ?? []}
         keyExtractor={(m) => m.id}
         renderItem={renderItem}
+        onScrollToIndexFailed={(err) => {
+          listRef.current?.scrollToOffset({ offset: err.averageItemLength * err.index, animated: false });
+          setTimeout(() => {
+            listRef.current?.scrollToIndex({ index: err.index, animated: true, viewPosition: 0.5 });
+          }, 120);
+        }}
         onEndReached={() => {
           if (messages && messages.length >= limit) setLimit((l) => l + PAGE);
         }}
@@ -324,12 +457,14 @@ function Tail({ color, mine }: { color: string; mine: boolean }) {
 const Bubble = memo(function Bubble({
   m,
   pos,
+  highlighted,
   onLongPress,
   onCopyOtp,
   onOpenTxn,
 }: {
   m: MessageRow;
   pos: Pos;
+  highlighted?: boolean;
   onLongPress: (m: MessageRow) => void;
   onCopyOtp: (otp: string) => void;
   onOpenTxn: (id: string) => void;
@@ -357,7 +492,13 @@ const Bubble = memo(function Bubble({
   const chipBg = mine ? alpha(colors.onBubbleOut, 0.16) : colors.surfaceAlt;
 
   return (
-    <View style={[styles.bubbleRow, { justifyContent: mine ? 'flex-end' : 'flex-start', marginTop: first ? 12 : 4 }]}>
+    <View
+      style={[
+        styles.bubbleRow,
+        { justifyContent: mine ? 'flex-end' : 'flex-start', marginTop: first ? 12 : 4 },
+        highlighted && { backgroundColor: alpha(colors.primary, 0.14), paddingVertical: 4, borderRadius: 10 },
+      ]}
+    >
       <Pressable
         onLongPress={() => onLongPress(m)}
         delayLongPress={300}
@@ -365,7 +506,14 @@ const Bubble = memo(function Bubble({
         accessibilityLabel={`${mine ? `Outgoing, ${statusText ?? 'Sent'}` : 'Received'} at ${time12(m.date)}: ${m.body}`}
         accessibilityHint={failed ? 'Long press to retry, copy or delete' : 'Long press for copy and delete'}
         testID={`message-${m.id}`}
-        style={[styles.bubble, corners, { backgroundColor: bg }, !mine && styles.inShadow, !mine && { shadowColor: colors.shadow }]}
+        style={[
+          styles.bubble,
+          corners,
+          { backgroundColor: bg },
+          highlighted && { borderWidth: 2, borderColor: colors.primary },
+          !mine && styles.inShadow,
+          !mine && { shadowColor: colors.shadow },
+        ]}
       >
         {last ? <Tail color={bg} mine={mine} /> : null}
         <Text style={{ color: fg, fontSize: 15, lineHeight: 21 }} selectable>
@@ -438,6 +586,7 @@ const Bubble = memo(function Bubble({
 
 const styles = StyleSheet.create({
   dayWrap: { alignItems: 'center', marginTop: 16, marginBottom: 4 },
+  matchBar: { flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4, paddingVertical: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   dayPill: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },
   day: { fontSize: 12, fontWeight: '700' },
   bubbleRow: { flexDirection: 'row', paddingHorizontal: 14 },

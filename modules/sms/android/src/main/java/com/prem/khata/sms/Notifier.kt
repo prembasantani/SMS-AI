@@ -14,6 +14,7 @@ import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 
 object Notifier {
@@ -78,6 +79,8 @@ object Notifier {
     NotificationManagerCompat.from(context).cancel(reminderTag(id), ID_REMINDER)
 
   private fun immutable() = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+  private fun mutable() = PendingIntent.FLAG_UPDATE_CURRENT or
+    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
 
   /** Opens the app (via ComposeActivity) at a thread. */
   fun openIntent(context: Context, threadId: Long?, address: String?): PendingIntent {
@@ -100,10 +103,19 @@ object Notifier {
     return PendingIntent.getBroadcast(context, key.hashCode(), i, immutable())
   }
 
+  private fun replyIntent(context: Context, key: String, fill: Intent.() -> Unit): PendingIntent {
+    val i = Intent(context, NotificationActionReceiver::class.java).apply {
+      action = NotificationActionReceiver.ACTION_REPLY
+      data = Uri.parse("khata://action/${NotificationActionReceiver.ACTION_REPLY}/$key")
+      fill()
+    }
+    return PendingIntent.getBroadcast(context, "reply:$key".hashCode(), i, mutable())
+  }
+
   private fun smallIcon() = R.drawable.khata_ic_notification
 
-  /** One notification per conversation, listing its unread messages. */
-  fun showMessage(context: Context, threadId: Long, address: String, body: String, date: Long) {
+  /** One notification per conversation, listing its unread messages. Adds inline Reply for phone numbers only. */
+  fun showMessage(context: Context, threadId: Long, address: String, body: String, date: Long, subId: Int = -1) {
     val name = Addresses.contactName(context, address) ?: address
     val sender = Person.Builder().setName(name).setKey(address).build()
     val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
@@ -118,7 +130,7 @@ object Notifier {
       unread.forEach { style.addMessage(it.body, it.date, sender) }
     }
 
-    val n = NotificationCompat.Builder(context, CH_MESSAGES)
+    val builder = NotificationCompat.Builder(context, CH_MESSAGES)
       .setSmallIcon(smallIcon())
       .setContentTitle(name)
       .setContentText(body)
@@ -136,6 +148,28 @@ object Notifier {
       .setShowWhen(true)
       .setAutoCancel(true)
       .setContentIntent(openIntent(context, threadId.takeIf { it > 0 }, address))
+
+    if (InlineReply.canReplyTo(address)) {
+      val remoteInput = RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY_TEXT)
+        .setLabel("Reply")
+        .build()
+      val replyAction = NotificationCompat.Action.Builder(
+        0,
+        "Reply",
+        replyIntent(context, "r${threadId}_$date") {
+          putExtra(NotificationActionReceiver.EXTRA_THREAD_ID, threadId)
+          putExtra(NotificationActionReceiver.EXTRA_ADDRESS, address)
+          putExtra(NotificationActionReceiver.EXTRA_SUB_ID, subId)
+          putExtra(NotificationActionReceiver.EXTRA_REPLY_TOKEN, "${threadId}_$date")
+        },
+      )
+        .addRemoteInput(remoteInput)
+        .setAllowGeneratedReplies(false)
+        .build()
+      builder.addAction(replyAction)
+    }
+
+    val n = builder
       .addAction(
         0, "Mark read",
         actionIntent(context, NotificationActionReceiver.ACTION_MARK_READ, "t$threadId") {

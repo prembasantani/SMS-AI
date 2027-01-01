@@ -2,6 +2,7 @@
  * Pure money and aggregation logic (no database, React Native or Expo imports).
  * All amounts are integer paise (Ledger rule 9).
  */
+import { normalizeCounterparty } from '../core/categories';
 import type { Direction, ReminderKind } from '../core/types';
 
 export interface LedgerTxn {
@@ -622,13 +623,143 @@ export function analyticsWindow(granularity: Granularity, now: number, count?: n
   };
 }
 
-/** Aggregates spend across all accounts (bank, debit, credit card, cash) into Day, Week or Month buckets. */
-export function aggregateSpendSeries(txns: LedgerTxn[], granularity: Granularity, now: number, count?: number): SpendBucket[] {
+/** Filters transactions to a set of account keys (including merged/linked keys). When null/undefined, returns all. */
+export function filterByAccounts(txns: LedgerTxn[], accountKeys?: ReadonlySet<string> | null): LedgerTxn[] {
+  if (!accountKeys) return txns;
+  return txns.filter((t) => t.accountKey != null && accountKeys.has(t.accountKey));
+}
+
+export interface CashFlowSummary {
+  spentPaise: number;
+  receivedPaise: number;
+  netPaise: number;
+  spendCount: number;
+  incomeCount: number;
+}
+
+/**
+ * Cash-flow summary for `[range.start, range.end)` using existing ledger rules:
+ * card bill payments, self-transfers, duplicates, excluded items and ATM withdrawals are excluded.
+ */
+export function computeCashFlow(
+  txns: LedgerTxn[],
+  range?: { start: number; end: number },
+  accountKeys?: ReadonlySet<string> | null,
+): CashFlowSummary {
+  let spent = 0;
+  let received = 0;
+  let spendCount = 0;
+  let incomeCount = 0;
+  for (const t of txns) {
+    if (accountKeys && (t.accountKey == null || !accountKeys.has(t.accountKey))) continue;
+    if (range && (t.occurredAt < range.start || t.occurredAt >= range.end)) continue;
+    if (isSpend(t)) {
+      spent += t.amountPaise;
+      spendCount += 1;
+    } else if (isIncome(t)) {
+      received += t.amountPaise;
+      incomeCount += 1;
+    }
+  }
+  return {
+    spentPaise: spent,
+    receivedPaise: received,
+    netPaise: received - spent,
+    spendCount,
+    incomeCount,
+  };
+}
+
+export interface PeriodComparison {
+  currentPaise: number;
+  previousPaise: number;
+  deltaPaise: number;
+  /** Percentage change vs previous period, or null when previousPaise <= 0. */
+  pctChange: number | null;
+}
+
+/** Compares current spend against the equivalent previous period, handling zero previous cleanly. */
+export function comparePeriods(currentPaise: number, previousPaise: number): PeriodComparison {
+  const deltaPaise = currentPaise - previousPaise;
+  const pctChange = previousPaise > 0 ? Math.round((deltaPaise / previousPaise) * 100) : null;
+  return { currentPaise, previousPaise, deltaPaise, pctChange };
+}
+
+/** Computes the equivalent previous `[start, end)` range for a bucket of `granularity`. */
+export function previousBucketRange(granularity: Granularity, bucket: { start: number; end: number }): { start: number; end: number } {
+  const s = new Date(bucket.start);
+  if (granularity === 'day') {
+    return {
+      start: new Date(s.getFullYear(), s.getMonth(), s.getDate() - 1).getTime(),
+      end: bucket.start,
+    };
+  }
+  if (granularity === 'week') {
+    return {
+      start: new Date(s.getFullYear(), s.getMonth(), s.getDate() - 7).getTime(),
+      end: bucket.start,
+    };
+  }
+  return {
+    start: new Date(s.getFullYear(), s.getMonth() - 1, 1).getTime(),
+    end: bucket.start,
+  };
+}
+
+export interface MerchantTotal {
+  key: string;
+  name: string;
+  paise: number;
+  count: number;
+}
+
+/**
+ * Ranked normalised merchants for spend transactions in `range`, respecting optional account and category filters.
+ * Excludes transfers, card bill payments, duplicates, excluded items and ATM withdrawals via `isSpend()`.
+ */
+export function topMerchants(
+  txns: LedgerTxn[],
+  range?: { start: number; end: number },
+  opts: { limit?: number; accountKeys?: ReadonlySet<string> | null; categoryId?: string | null } = {},
+): MerchantTotal[] {
+  const limit = opts.limit ?? 8;
+  const map = new Map<string, MerchantTotal>();
+  for (const t of txns) {
+    if (opts.accountKeys && (t.accountKey == null || !opts.accountKeys.has(t.accountKey))) continue;
+    if (range && (t.occurredAt < range.start || t.occurredAt >= range.end)) continue;
+    if (!isSpend(t)) continue;
+    if (opts.categoryId && t.categoryId !== opts.categoryId) continue;
+    const raw = (t.counterparty ?? '').trim();
+    const norm = raw ? normalizeCounterparty(raw) : '';
+    const key = norm || 'unknown';
+    const cur = map.get(key);
+    if (cur) {
+      cur.paise += t.amountPaise;
+      cur.count += 1;
+    } else {
+      const display = raw ? raw.replace(/\s+/g, ' ').trim() : 'Unknown merchant';
+      map.set(key, { key, name: display, paise: t.amountPaise, count: 1 });
+    }
+  }
+  return [...map.values()]
+    .sort((a, b) => b.paise - a.paise || b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, limit);
+}
+
+/** Aggregates spend across all accounts (or filtered `accountKeys`) into Day, Week or Month buckets. */
+export function aggregateSpendSeries(
+  txns: LedgerTxn[],
+  granularity: Granularity,
+  now: number,
+  count?: number,
+  accountKeys?: ReadonlySet<string> | null,
+): SpendBucket[] {
   const { buckets } = analyticsWindow(granularity, now, count);
   const out: SpendBucket[] = buckets.map((b) => ({ ...b, totalPaise: 0, count: 0, byCategory: [] }));
   const maps = buckets.map(() => new Map<string, CategoryTotal>());
 
   for (const t of txns) {
+    if (accountKeys && (t.accountKey == null || !accountKeys.has(t.accountKey))) continue;
     if (!isSpend(t)) continue;
     for (let i = 0; i < out.length; i++) {
       const b = out[i];
