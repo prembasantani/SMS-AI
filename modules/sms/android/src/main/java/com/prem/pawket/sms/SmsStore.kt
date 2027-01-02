@@ -75,10 +75,19 @@ object SmsStore {
       put(Telephony.Sms.STATUS, DeliveryStatus.STATUS_PENDING)
       if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
     }
-    return try {
+    val first = try {
       context.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, values)
     } catch (e: Exception) {
       Log.e(TAG, "outbox insert failed", e)
+      null
+    }
+    if (first != null) return first
+    values.remove(Telephony.Sms.STATUS)
+    values.remove(Telephony.Sms.SUBSCRIPTION_ID)
+    return try {
+      context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
+    } catch (e: Exception) {
+      Log.e(TAG, "plain outbox insert failed", e)
       null
     }
   }

@@ -19,7 +19,7 @@ import {
   setBlocked,
   type MessageRow,
 } from '../../db/repo';
-import { recordSent, syncNow } from '../../db/sync';
+import { LOCAL_PREFIX, recordSent, syncNow } from '../../db/sync';
 import { Avatar, categoryOf, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow } from '../components';
 import { isMine } from '../data';
 import { confirm, errorText, info, toast } from '../dialogs';
@@ -202,8 +202,9 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
     try {
       const row = await native.sendSms(address, body, subId);
       setText('');
-      if (row) await recordSent(row, body);
-      else toast('Sent. Make Pawket the default SMS app to keep sent messages here.');
+      // the chat shows what was sent even when the phone refuses to store it
+      await recordSent(row ?? { id: `${LOCAL_PREFIX}${Date.now()}`, threadId: '', address, date: Date.now(), subId }, body);
+      if (!row) toast('Sent, but this phone did not save it. Only Pawket has a copy.');
       void syncNow();
     } catch (e) {
       info('Message not sent', errorText(e));

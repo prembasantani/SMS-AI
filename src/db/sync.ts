@@ -402,6 +402,14 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
         }
         count++;
         touched.add(p.threadKey);
+        if (p.m.box !== 'inbox' && p.m.source === 'device' && !p.m.rawId.startsWith(LOCAL_PREFIX)) {
+          await d.runAsync(
+            `DELETE FROM messages WHERE thread_key = ? AND device_id LIKE 'local-%' AND body = ? AND ABS(date - ?) < 120000`,
+            p.threadKey,
+            p.m.body,
+            p.m.date,
+          );
+        }
         if (p.m.box === 'inbox') await deriveTx(d, p.m, p.id, p.fp, p.a, newReminders);
       }
     } finally {
@@ -531,7 +539,7 @@ async function reconcileRecent(overrides: CategoryOverrides): Promise<void> {
   const oldest = batch.reduce((mn, s) => Math.min(mn, s.date), Infinity);
   const present = new Set(batch.map((s) => s.id));
   const local = await db().getAllAsync<{ id: string; device_id: string; thread_key: string }>(
-    `SELECT id, device_id, thread_key FROM messages WHERE source = 'device' AND date > ? AND box <> 'draft'`,
+    `SELECT id, device_id, thread_key FROM messages WHERE source = 'device' AND date > ? AND box <> 'draft' AND device_id NOT LIKE 'local-%'`,
     oldest,
   );
   const gone = local.filter((r) => !present.has(r.device_id));
@@ -567,11 +575,15 @@ async function lookupContacts(): Promise<void> {
 
 /** Adds a message the app just sent, so the chat shows it without waiting for the next sync. */
 export async function recordSent(row: { id: string; threadId: string; address: string; date: number; subId: number }, body: string): Promise<void> {
+  // LOCAL_PREFIX ids: the phone did not save the message, so this app keeps the only copy
+  const local = row.id.startsWith(LOCAL_PREFIX);
   await ingest(
-    [{ source: 'device', rawId: row.id, deviceThreadId: row.threadId || null, address: row.address, body, date: row.date, read: true, box: 'outbox', subId: row.subId, deliveryStatus: 'pending' }],
+    [{ source: 'device', rawId: row.id, deviceThreadId: row.threadId || null, address: row.address, body, date: row.date, read: true, box: local ? 'sent' : 'outbox', subId: row.subId, deliveryStatus: local ? null : 'pending' }],
     { overrides: await listOverrides(), autoNotify: false },
   );
 }
+
+export const LOCAL_PREFIX = 'local-';
 
 /**
  * Imports new device SMS. Safe to call often (on app start, on resume, on every received SMS): calls made

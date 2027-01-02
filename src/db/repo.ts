@@ -312,7 +312,7 @@ export async function deleteMessages(ids: string[]): Promise<void> {
       )),
     );
   }
-  const deviceIds = rows.filter((r) => r.source === 'device' && r.device_id).map((r) => r.device_id!);
+  const deviceIds = rows.filter((r) => r.source === 'device' && r.device_id && !r.device_id.startsWith('local-')).map((r) => r.device_id!);
   if (deviceIds.length > 0) {
     if (!smsAvailable()) throw new AndroidOnlyError('Deleting SMS');
     if (!(await native.isDefaultSmsApp())) throw new NotDefaultAppError();

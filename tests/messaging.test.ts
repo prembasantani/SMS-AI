@@ -55,4 +55,13 @@ describe('a sent message', () => {
     expect(msgs).toHaveLength(1);
     expect(msgs[0].box).toBe('sent');
   });
+
+  it('stays in the chat when the phone did not save it, and is replaced if the phone did', async () => {
+    await freshDb();
+    const date = Date.now();
+    await recordSent({ id: 'local-1', threadId: '', address: '+919109247110', date, subId: 1 }, 'hi');
+    expect((await repo.listMessages('9109247110', 10)).map((m) => [m.body, m.box])).toEqual([['hi', 'sent']]);
+    await importMessages([{ id: '88', address: '+919109247110', body: 'hi', date: date + 1000, box: 'sent' }], 'device');
+    expect(await repo.listMessages('9109247110', 10)).toHaveLength(1);
+  });
 });
