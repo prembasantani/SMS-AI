@@ -71,6 +71,7 @@ function ThemePreview({ def, selected, onPress, dark }: { def: ThemeDef; selecte
   const c = buildColors(def, dark ? 'dark' : 'light', def.accents[0]);
   const Mascot = def.deco.Mascot;
   const Ornament = def.deco.Ornament;
+  const TitleAccent = def.deco.TitleAccent;
   return (
     <PressableScale
       onPress={onPress}
@@ -84,12 +85,17 @@ function ThemePreview({ def, selected, onPress, dark }: { def: ThemeDef; selecte
         <View style={[styles.previewHeader, { backgroundColor: c.header }]}>
           <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: c.accent }} />
           <View style={{ width: 30, height: 5, borderRadius: 3, backgroundColor: c.text, marginLeft: 5, opacity: 0.8 }} />
+          {TitleAccent ? (
+            <View style={{ marginLeft: 4 }}>
+              <TitleAccent color={c.primary} size={13} />
+            </View>
+          ) : null}
         </View>
         <View style={[styles.previewIn, { backgroundColor: c.bubbleIn, borderRadius: Math.min(def.radii.bubble, 10) }]} />
         <View style={[styles.previewOut, { backgroundColor: c.bubbleOut, borderRadius: Math.min(def.radii.bubble, 10) }]} />
         {Mascot ? (
-          <View style={{ position: 'absolute', right: 2, bottom: 0 }}>
-            <Mascot size={34} mood="hello" colors={c} dark={dark} />
+          <View style={{ position: 'absolute', right: 4, bottom: 2 }}>
+            <Mascot size={def.group === 'dogs' ? 38 : 34} mood="hello" colors={c} dark={dark} />
           </View>
         ) : Ornament ? (
           <View style={{ position: 'absolute', right: 6, bottom: 6 }}>
@@ -199,7 +205,14 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
     <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={{ paddingBottom: bottomPad }} testID="screen-settings">
       <SectionTitle>Theme</SectionTitle>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12 }} accessibilityRole="radiogroup" testID="theme-list">
-        {listThemes().map((t) => (
+        {listThemes().filter((t) => !t.group).map((t) => (
+          <ThemePreview key={t.id} def={t} selected={t.id === theme.id} dark={dark} onPress={() => setThemeId(t.id)} />
+        ))}
+      </ScrollView>
+
+      <SectionTitle>Dog themes</SectionTitle>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12 }} accessibilityRole="radiogroup" testID="dog-theme-list">
+        {listThemes().filter((t) => t.group === 'dogs').map((t) => (
           <ThemePreview key={t.id} def={t} selected={t.id === theme.id} dark={dark} onPress={() => setThemeId(t.id)} />
         ))}
       </ScrollView>
@@ -514,9 +527,9 @@ const styles = StyleSheet.create({
   swatch: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   preview: { width: 148, borderRadius: 16, padding: 8, marginRight: 10 },
   previewPage: { height: 104, overflow: 'hidden', padding: 6 },
-  previewHeader: { flexDirection: 'row', alignItems: 'center', margin: -6, marginBottom: 8, padding: 6 },
-  previewIn: { width: '62%', height: 16, marginBottom: 6 },
-  previewOut: { width: '55%', height: 16, alignSelf: 'flex-end' },
+  previewHeader: { flexDirection: 'row', alignItems: 'center', margin: -6, marginBottom: 6, padding: 6 },
+  previewIn: { width: '62%', height: 12, marginBottom: 4 },
+  previewOut: { width: '55%', height: 12, alignSelf: 'flex-end' },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 14, minHeight: 48, fontSize: 15 },
   forget: { minHeight: 44, minWidth: 60, alignItems: 'flex-end', justifyContent: 'center' },
   about: { alignItems: 'center', marginTop: 32, paddingHorizontal: 20 },

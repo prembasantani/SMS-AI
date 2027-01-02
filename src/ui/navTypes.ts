@@ -19,7 +19,7 @@ export type RootStackParamList = {
   Analytics: { accountKey?: string; granularity?: 'day' | 'week' | 'month'; monthStart?: number; showPayments?: boolean } | undefined;
   Category: { categoryId: string; monthStart: number };
   NeedsReview: undefined;
-  Cash: { id?: string } | undefined;
+  Cash: { id?: string; accountKey?: string } | undefined;
   Settings: undefined;
   Blocked: undefined;
   Folder: { folder: 'archived' | 'deleted' };

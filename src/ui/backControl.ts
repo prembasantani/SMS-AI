@@ -1,9 +1,19 @@
 /**
  * Single source of truth for Pawket's Back button behavior (hardware Back, gesture Back, and
- * header Back arrow). Pure decision helpers are exported so unit tests exercise every path.
+ * header Back arrow).
+ *
+ * Rules:
+ * 1. Close what is on top first: keyboard -> topmost overlay (sheet, menu, dialog, search).
+ * 2. If a stack screen is open (stackState.index > 0), pop one stack screen.
+ * 3. Home is the Messages bottom tab with no stack screen open, on ANY inbox tab.
+ * 4. Once Home is reached, clear bottom-tab history so Back NEVER leaves Home for an earlier tab.
+ * 5. Outside Home on a bottom tab, walk back through visited tab history one step at a time.
+ * 6. On Home, first Back shows "Press back once more to close the app"; a second within 2s exits.
  */
 
 export const EXIT_CONFIRM_WINDOW_MS = 2000;
+export const EXIT_TOAST_MESSAGE = 'Press back once more to close the app';
+export const HOME_TAB = 'Messages';
 
 export type BackOverlayCloser = () => boolean | void;
 
@@ -34,16 +44,43 @@ export function resetBackOverlaysForTests(): void {
   overlayStack.length = 0;
 }
 
-// ---------- Inbox tab back handler (registered by MessagesScreen) ----------
+// ---------- Explicit bottom-tab visited history (replaces RN backBehavior="history") ----------
 
-let inboxTabBackHandler: (() => boolean) | null = null;
+let tabHistory: string[] = [HOME_TAB];
 
-export function setInboxTabBackHandler(fn: (() => boolean) | null): void {
-  inboxTabBackHandler = fn;
+export function getTabHistory(): readonly string[] {
+  return tabHistory;
 }
 
-export function runInboxTabBackHandler(): boolean {
-  return inboxTabBackHandler ? inboxTabBackHandler() : false;
+/** Updates visited tab history whenever the active bottom tab changes. Reaching Home clears history. */
+export function recordTabVisit(tabName: string, maxLen = 16): string[] {
+  if (!tabName || tabName === HOME_TAB) {
+    tabHistory = [HOME_TAB];
+    resetHomeBackTimer();
+    return tabHistory;
+  }
+  if (tabHistory[tabHistory.length - 1] === tabName) return tabHistory;
+  // Remove an earlier duplicate so popping never bounces back and forth across the same tab.
+  const withoutDup = tabHistory.filter((t) => t !== tabName);
+  const next = [...withoutDup, tabName];
+  tabHistory = next.length > maxLen ? next.slice(next.length - maxLen) : next;
+  return tabHistory;
+}
+
+/** Pops one step back from the current bottom tab. Always lands on Home when history runs dry. */
+export function popTabVisit(): string {
+  if (tabHistory.length <= 1) {
+    tabHistory = [HOME_TAB];
+    return HOME_TAB;
+  }
+  tabHistory = tabHistory.slice(0, -1);
+  const target = tabHistory[tabHistory.length - 1] || HOME_TAB;
+  if (target === HOME_TAB) tabHistory = [HOME_TAB];
+  return target;
+}
+
+export function resetTabHistory(): void {
+  tabHistory = [HOME_TAB];
 }
 
 // ---------- Double-back exit gate ----------
@@ -63,62 +100,72 @@ export function resetHomeBackTimer(): void {
   lastHomeBackAt = 0;
 }
 
-// ---------- Pure navigation history decision ----------
+// ---------- Root navigator back execution (used directly by GlobalBackHandler & tests) ----------
 
-export interface BackContext {
-  keyboardVisible: boolean;
-  hasOverlay: boolean;
-  canGoBackInStack: boolean;
-  activeTab: string;
-  tabHistoryCount: number;
-  inboxTab: string;
-  inboxHistoryCount: number;
-  openedFromNotification?: boolean;
+export interface NavStateLike {
+  index?: number;
+  routes?: Array<{ name: string; state?: NavStateLike }>;
 }
 
-export type BackAction =
+export interface RootBackAdapter {
+  getState: () => NavStateLike | undefined;
+  goBack: () => void;
+  navigateToTab: (tabName: string) => void;
+  isKeyboardVisible: () => boolean;
+  dismissKeyboard: () => void;
+  showToast: (msg: string) => void;
+  exitApp: () => void;
+}
+
+export type BackOutcome =
   | 'dismiss_keyboard'
   | 'close_overlay'
   | 'pop_stack'
-  | 'go_home_from_notification'
   | 'pop_tab'
-  | 'pop_inbox_tab'
   | 'warn_exit'
   | 'exit';
 
+/** Reads the active bottom-tab name from a root stack state object. */
+export function getActiveTabName(rootState: NavStateLike | undefined): string {
+  const top = rootState?.routes?.[rootState.index ?? 0];
+  if (!top || top.name !== 'Tabs') return HOME_TAB;
+  const tabState = top.state;
+  return tabState?.routes?.[tabState.index ?? 0]?.name ?? HOME_TAB;
+}
+
 /**
- * Pure priority resolver for Android Back / gesture Back:
- * 1. Dismiss keyboard
- * 2. Close topmost overlay (sheet, dialog, menu, search)
- * 3. If opened from a notification/link at root of stack -> Home (Messages, Personal)
- * 4. Pop visited stack screen (preserving scroll, month, tab, filters, search)
- * 5. Pop visited bottom tab (backBehavior="history") until Messages
- * 6. Pop visited inbox tab until Personal
- * 7. On Home (Messages, Personal) -> warn first, exit on second press within 2 seconds
+ * Handles one hardware/gesture Back press on the root navigator.
+ * Checks `rootState.index > 0` directly instead of `nav.canGoBack()` so tab history can never trap
+ * the user in a loop on Home.
  */
-export function resolveBackAction(ctx: BackContext, nowMs: number = Date.now()): BackAction {
-  if (ctx.keyboardVisible) return 'dismiss_keyboard';
-  if (ctx.hasOverlay) return 'close_overlay';
-  if (ctx.canGoBackInStack) return 'pop_stack';
-  if (ctx.openedFromNotification && ctx.activeTab !== 'Messages') return 'go_home_from_notification';
-  if (ctx.activeTab !== 'Messages') {
-    return ctx.tabHistoryCount > 1 ? 'pop_tab' : 'go_home_from_notification';
+export function executeRootBack(adapter: RootBackAdapter, nowMs: number = Date.now()): BackOutcome {
+  if (adapter.isKeyboardVisible()) {
+    adapter.dismissKeyboard();
+    return 'dismiss_keyboard';
   }
-  if (ctx.inboxTab !== 'personal' || ctx.inboxHistoryCount > 1) return 'pop_inbox_tab';
-  return handleHomeBack(nowMs) === 'exit' ? 'exit' : 'warn_exit';
-}
+  if (closeTopBackOverlay()) return 'close_overlay';
 
-/** Pushes an inbox tab onto a bounded visited-history stack without consecutive duplicates. */
-export function pushInboxTabHistory(history: string[], next: string, maxLen = 12): string[] {
-  if (history[history.length - 1] === next) return history;
-  if (next === 'personal' && history.length === 0) return ['personal'];
-  const out = [...history, next];
-  return out.length > maxLen ? out.slice(out.length - maxLen) : out;
-}
+  const rootState = adapter.getState();
+  const stackIndex = rootState?.index ?? 0;
+  if (stackIndex > 0) {
+    adapter.goBack();
+    return 'pop_stack';
+  }
 
-/** Pops one inbox tab step toward Home ('personal'). Returns next tab and updated history. */
-export function popInboxTabHistory(history: string[]): { tab: string; history: string[] } {
-  if (history.length <= 1) return { tab: 'personal', history: ['personal'] };
-  const nextHist = history.slice(0, -1);
-  return { tab: nextHist[nextHist.length - 1] || 'personal', history: nextHist };
+  const activeTab = getActiveTabName(rootState);
+  if (activeTab !== HOME_TAB) {
+    const target = popTabVisit();
+    adapter.navigateToTab(target);
+    return 'pop_tab';
+  }
+
+  // Already on Home (Messages bottom tab, ANY inbox tab, no stack screen open): keep history clear.
+  if (tabHistory.length > 1 || tabHistory[0] !== HOME_TAB) tabHistory = [HOME_TAB];
+
+  if (handleHomeBack(nowMs) === 'exit') {
+    adapter.exitApp();
+    return 'exit';
+  }
+  adapter.showToast(EXIT_TOAST_MESSAGE);
+  return 'warn_exit';
 }

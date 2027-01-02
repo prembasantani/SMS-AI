@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useLive } from '../db/events';
 import { upcomingReminderCount } from '../db/repo';
-import { closeTopBackOverlay, handleHomeBack, runInboxTabBackHandler } from './backControl';
+import { executeRootBack, getActiveTabName, recordTabVisit } from './backControl';
 import { Ionicons, type IconName } from './components';
 import { toast } from './dialogs';
 import { useSpringValue } from './motion';
@@ -111,8 +111,15 @@ function Tabs() {
   const { data: reminders } = useLive(upcomingReminderCount, [], ['reminders']);
   return (
     <Tab.Navigator
-      backBehavior="history"
+      backBehavior="none"
       tabBar={(p) => <AppTabBar {...p} />}
+      screenListeners={{
+        state: (e) => {
+          const s = (e.data as { state?: { index?: number; routes?: Array<{ name: string }> } } | undefined)?.state;
+          const active = s?.routes?.[s.index ?? 0]?.name;
+          if (active) recordTabVisit(active);
+        },
+      }}
       screenOptions={{ headerShown: false, tabBarHideOnKeyboard: true, animation: reduceMotion ? 'none' : 'shift' }}
     >
       <Tab.Screen name="Messages" component={MessagesScreen} options={{ tabBarButtonTestID: 'tabbar-messages', tabBarAccessibilityLabel: 'Messages' }} />
@@ -132,38 +139,23 @@ function Tabs() {
   );
 }
 
-/** Single global Android Back handler: keyboard -> overlays -> stack -> visited tab -> inbox tab -> double-back exit. */
+/** Single global Android Back handler: keyboard -> overlays -> stack -> visited tab -> Home exit. */
 function GlobalBackHandler() {
   const nav = useNavigation();
   useEffect(() => {
+    // Sync initial active tab whenever root mounts or resets (e.g. opened from a notification).
+    recordTabVisit(getActiveTabName(nav.getState()));
     if (Platform.OS !== 'android') return undefined;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (Keyboard.isVisible()) {
-        Keyboard.dismiss();
-        return true;
-      }
-      if (closeTopBackOverlay()) return true;
-      if (nav.canGoBack()) {
-        nav.goBack();
-        return true;
-      }
-      const state = nav.getState();
-      const top = state?.routes?.[state.index ?? 0];
-      const tabState = top?.state as { routes?: Array<{ name: string }>; index?: number; history?: Array<unknown> } | undefined;
-      const activeTab = tabState?.routes?.[tabState.index ?? 0]?.name ?? 'Messages';
-      if (activeTab !== 'Messages') {
-        // React Navigation's backBehavior="history" handles popping the visited bottom tab;
-        // if no history remains, jump directly to Messages (Home).
-        if ((tabState?.history?.length ?? 0) > 1) return false;
-        nav.navigate('Tabs', { screen: 'Messages' });
-        return true;
-      }
-      if (runInboxTabBackHandler()) return true;
-      if (handleHomeBack(Date.now()) === 'exit') {
-        BackHandler.exitApp();
-      } else {
-        toast('Press back again to exit');
-      }
+      executeRootBack({
+        getState: () => nav.getState(),
+        goBack: () => nav.goBack(),
+        navigateToTab: (tabName) => nav.navigate('Tabs', { screen: tabName as keyof TabParamList }),
+        isKeyboardVisible: () => Keyboard.isVisible(),
+        dismissKeyboard: () => Keyboard.dismiss(),
+        showToast: (msg) => toast(msg),
+        exitApp: () => BackHandler.exitApp(),
+      });
       return true;
     });
     return () => sub.remove();
@@ -196,7 +188,7 @@ export function RootNavigator() {
       <Stack.Screen name="Analytics" component={AnalyticsScreen} options={{ title: 'Spend Analytics' }} />
       <Stack.Screen name="Category" component={CategoryScreen} options={{ title: '' }} />
       <Stack.Screen name="NeedsReview" component={NeedsReviewScreen} options={{ title: 'Unassigned' }} />
-      <Stack.Screen name="Cash" component={CashScreen} options={{ title: 'Cash entry', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />
+      <Stack.Screen name="Cash" component={CashScreen} options={{ title: 'Add entry', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />
       <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
       <Stack.Screen name="Folder" component={FolderScreen} options={({ route }) => ({ title: route.params.folder === 'archived' ? 'Archived' : 'Deleted' })} />
       <Stack.Screen name="Blocked" component={BlockedScreen} options={{ title: 'Blocked senders' }} />

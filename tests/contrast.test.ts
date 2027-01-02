@@ -12,6 +12,18 @@ vi.mock('../src/ui/themes/art', () => ({
   WaveOrnament: () => null,
   DoubleRule: () => null,
 }));
+vi.mock('../src/ui/themes/dogs', () => ({
+  GoldenMascot: () => null,
+  HuskyMascot: () => null,
+  ShepherdMascot: () => null,
+  PugMascot: () => null,
+  BeagleMascot: () => null,
+  ShihTzuMascot: () => null,
+  Bone: () => null,
+  DogEarsPointy: () => null,
+  DogEarsFloppy: () => null,
+  ShihTzuBow: () => null,
+}));
 
 const { buildColors, contrast, DEFAULT_THEME, getTheme, listThemes, onColor, readable } = await import('../src/ui/themes/index');
 
@@ -19,7 +31,7 @@ describe('theme contrast invariants', () => {
   it('ensures every theme × mode × accent has readable on* foreground tokens', () => {
     const modes = ['light', 'dark'] as const;
     const themes = listThemes();
-    expect(themes.length).toBe(6);
+    expect(themes.length).toBe(12);
     for (const def of themes) {
       for (const mode of modes) {
         for (const accent of def.accents) {

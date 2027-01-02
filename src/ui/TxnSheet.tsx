@@ -4,7 +4,7 @@ import { ActivityIndicator, StyleSheet, Switch, Text, View } from 'react-native'
 
 import { CATEGORIES } from '../core';
 import { useLive } from '../db/events';
-import { filterPickerAccounts } from '../db/ledger';
+import { CASH_ACCOUNT_KEY, filterPickerAccounts } from '../db/ledger';
 import { deleteCash, getTxn, listAccounts, saveTxnEdits } from '../db/repo';
 import { Button, categoryOf, Chip, Ionicons, SectionTitle, Sheet, type IconName } from './components';
 import { confirm, errorText, info, toast } from './dialogs';
@@ -97,7 +97,7 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
           <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>{t.counterparty ?? (t.direction === 'debit' ? 'Payment' : 'Received')}</Text>
           <Text style={{ color: colors.textMuted, marginTop: 2 }}>
             {stamp(t.occurred_at)}
-            {manual ? ' · Cash' : acct ? ` · ${accountName(acct)}` : ' · No account'}
+            {manual ? ` · ${currentAcct === CASH_ACCOUNT_KEY ? 'Cash' : acct ? accountName(acct) : 'Cash'} · Added by you` : acct ? ` · ${accountName(acct)}` : ' · No account'}
             {t.duplicate_of ? ' · duplicate alert, counted once' : ''}
           </Text>
           {t.body ? (
@@ -235,7 +235,7 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
           {manual ? (
             <View style={{ flexDirection: 'row', gap: 12, marginTop: 12 }}>
               <Button
-                title="Edit"
+                title="Edit entry"
                 variant="outline"
                 icon="create-outline"
                 style={{ flex: 1 }}
@@ -252,7 +252,7 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
                 style={{ flex: 1 }}
                 testID="txn-delete-cash"
                 onPress={async () => {
-                  if (await confirm('Delete cash entry?', formatPaise(t.amount_paise), 'Delete', true)) {
+                  if (await confirm('Delete manual entry?', `${formatPaise(t.amount_paise)} — removes it from balances and totals.`, 'Delete', true)) {
                     onClose();
                     try {
                       await deleteCash(t.id);

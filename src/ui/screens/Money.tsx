@@ -5,10 +5,10 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { isDebitCardKey } from '../../core/accounts';
 import { useLive } from '../../db/events';
 import { CASH_ACCOUNT_KEY, computePortfolioSummary, computeSectionTotals, hasAccountActivity, monthRange, spendByAccount } from '../../db/ledger';
-import { latestTxnAt, ledgerBetween, listAccounts } from '../../db/repo';
+import { latestTxnAt, ledgerBetween, listAccounts, listPendingManualMatches, resolveManualMatch } from '../../db/repo';
 import { AccountCard } from '../AccountCard';
 import { ClubAccountsSheet, LinkSheet } from '../AccountSheets';
-import { CategoryIcon, Empty, IconButton, Ionicons, SectionTitle, TopBar, useCardStyle } from '../components';
+import { Button, CategoryIcon, Empty, IconButton, Ionicons, SectionTitle, TopBar, useCardStyle } from '../components';
 import { accountBalances, unassignedCount, type AccountRowV2 } from '../data';
 import { formatPaise, monthLabel } from '../format';
 import { EnterView, PressableScale } from '../motion';
@@ -65,6 +65,7 @@ export function MoneyScreen() {
   const { data: balances } = useLive(() => accountBalances(), [], ['money', 'settings']);
   const { data: ledger } = useLive(() => ledgerBetween(range.start, range.end), [range.start], ['money']);
   const { data: unassigned } = useLive(unassignedCount, [], ['money']);
+  const { data: manualMatches } = useLive(listPendingManualMatches, [], ['money', 'settings']);
 
   // Open on the latest month with activity when the current month has none (e.g. early in a month, or sample data).
   const pickedStart = useRef(false);
@@ -167,9 +168,41 @@ export function MoneyScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-money">
-      <TopBar title="Money" right={<IconButton icon="add-circle-outline" label="Add cash entry" onPress={() => nav.navigate('Cash')} testID="add-cash" />} />
+      <TopBar title="Money" right={<IconButton icon="add-circle-outline" label="Add entry" onPress={() => nav.navigate('Cash')} testID="add-cash" />} />
       <SyncBanner />
       <ScrollView contentContainerStyle={{ paddingTop: 10, paddingBottom: 36 }}>
+        {(manualMatches ?? []).map((mm) => (
+          <View
+            key={`${mm.smsTxnId}:${mm.manualTxnId}`}
+            style={[cardStyle, { marginHorizontal: 12, marginBottom: 10, padding: 12, borderColor: colors.warning, borderWidth: 1 }]}
+            testID={`manual-match-${mm.manualTxnId}`}
+          >
+            <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
+              SMS matches your manual entry ({formatPaise(mm.amountPaise)})
+            </Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>
+              Same account, amount and direction within 1 day. Keep both entries or remove the manual one?
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <Button
+                title="Keep both"
+                variant="tonal"
+                compact
+                style={{ flex: 1 }}
+                onPress={() => void resolveManualMatch(mm.smsTxnId, mm.manualTxnId, 'keep_both')}
+                testID={`manual-match-keep-${mm.manualTxnId}`}
+              />
+              <Button
+                title="Remove manual"
+                variant="outline"
+                compact
+                style={{ flex: 1 }}
+                onPress={() => void resolveManualMatch(mm.smsTxnId, mm.manualTxnId, 'remove_manual')}
+                testID={`manual-match-remove-${mm.manualTxnId}`}
+              />
+            </View>
+          </View>
+        ))}
         <EnterView style={[styles.hero, cardStyle, { borderRadius: radii.card + 4, borderTopWidth: 4, borderTopColor: colors.accent }]} testID="money-summary">
           <View style={styles.heroRow}>
             <View style={{ flex: 1 }}>
@@ -250,7 +283,7 @@ export function MoneyScreen() {
             <Text style={[fonts.heading, { color: colors.text, fontSize: 16, letterSpacing: 0 }]}>Cash</Text>
             <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>Entered by you · spent {formatPaise(cashSpent, { decimals: false })} this month</Text>
           </View>
-          <IconButton icon="add" label="Add cash entry" onPress={() => nav.navigate('Cash')} testID="add-cash-inline" color={colors.primary} />
+          <IconButton icon="add" label="Add entry" onPress={() => nav.navigate('Cash', { accountKey: CASH_ACCOUNT_KEY })} testID="add-cash-inline" color={colors.primary} />
         </PressableScale>
 
         {unassigned ? <UnassignedRow count={unassigned} onPress={() => nav.navigate('NeedsReview')} /> : null}

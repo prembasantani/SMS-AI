@@ -1,4 +1,4 @@
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useNavigation } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, LayoutAnimation, StyleSheet, Text, View } from 'react-native';
@@ -16,7 +16,6 @@ import { EnterView, PressableScale, useEntranceGate } from '../motion';
 import { SyncBanner } from '../SyncBanner';
 import { SwipeRow, type SwipeConfig } from '../SwipeRow';
 import { SlidingTabs, type TabItem } from '../Tabs';
-import { popInboxTabHistory, pushInboxTabHistory, setInboxTabBackHandler } from '../backControl';
 import { useTheme } from '../theme';
 
 const ROW_HEIGHT = 78;
@@ -125,15 +124,7 @@ export function MessagesScreen() {
   const nav = useNavigation();
   const { colors, deco } = useTheme();
   const card = deco.rowStyle === 'card';
-  const [tab, setTabState] = useState<InboxTab>('personal');
-  const [inboxHistory, setInboxHistory] = useState<string[]>(['personal']);
-  const inboxHistRef = useRef<string[]>(['personal']);
-  inboxHistRef.current = inboxHistory;
-
-  const setTab = useCallback((next: InboxTab) => {
-    setTabState(next);
-    setInboxHistory((cur) => pushInboxTabHistory(cur, next));
-  }, []);
+  const [tab, setTab] = useState<InboxTab>('personal');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [action, setAction] = useState<ThreadRow | null>(null);
@@ -157,20 +148,6 @@ export function MessagesScreen() {
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [tab, unreadOnly]);
-
-  useFocusEffect(
-    useCallback(() => {
-      setInboxTabBackHandler(() => {
-        if (inboxHistRef.current.length <= 1 && inboxHistRef.current[0] === 'personal') return false;
-        const popped = popInboxTabHistory(inboxHistRef.current);
-        inboxHistRef.current = popped.history;
-        setInboxHistory(popped.history);
-        setTabState(popped.tab as InboxTab);
-        return true;
-      });
-      return () => setInboxTabBackHandler(null);
-    }, []),
-  );
 
   const [undo, setUndo] = useState<{ key: string; label: string } | null>(null);
   useEffect(() => {

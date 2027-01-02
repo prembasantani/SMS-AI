@@ -1244,7 +1244,7 @@ export async function removeOverride(counterparty: string): Promise<void> {
   emit('money');
 }
 
-// ---------- cash (manual only, rule 1) ----------
+// ---------- manual entries (Cash, bank, credit card, wallet) ----------
 
 export interface CashInput {
   direction: Direction;
@@ -1252,27 +1252,77 @@ export interface CashInput {
   categoryId: string;
   note: string;
   occurredAt: number;
+  /** Account key (defaults to 'cash' so existing cash entry callers keep working). */
+  accountKey?: string;
+}
+
+export interface ManualMatchPrompt {
+  smsTxnId: string;
+  manualTxnId: string;
+  accountKey: string;
+  amountPaise: number;
+  direction: Direction;
+  occurredAt: number;
+}
+
+export const K_MANUAL_MATCHES = 'manual.match_prompts';
+
+export async function listPendingManualMatches(): Promise<ManualMatchPrompt[]> {
+  const raw = await getSetting(K_MANUAL_MATCHES);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? (arr as ManualMatchPrompt[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveManualMatch(
+  smsTxnId: string,
+  manualTxnId: string,
+  action: 'keep_both' | 'remove_manual',
+): Promise<void> {
+  const list = await listPendingManualMatches();
+  const next = list.filter((p) => !(p.smsTxnId === smsTxnId && p.manualTxnId === manualTxnId));
+  if (action === 'remove_manual') {
+    await deleteCash(manualTxnId);
+  }
+  await setSetting(K_MANUAL_MATCHES, next.length ? JSON.stringify(next) : null);
+  emit('money', 'budgets', 'activity');
 }
 
 function newId(): string {
   return `m:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/**
+ * Adds or updates a manual entry on Cash, a bank account, a credit card or a wallet.
+ * Rejects future dates/times. Changing the account updates both accounts and records History on both.
+ */
 export async function saveCash(input: CashInput, id?: string): Promise<string> {
   if (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0) throw new Error('Amount must be more than zero');
+  if (input.occurredAt > Date.now() + 60_000) throw new Error('Future date or time is not allowed');
   const existing = id ? await getTxn(id) : null;
   const txnId = id ?? newId();
   const note = input.note.trim() || null;
+  const rawTargetKey = input.accountKey?.trim() || existing?.account_key || CASH_ACCOUNT_KEY;
+  const targetKey = rawTargetKey === CASH_ACCOUNT_KEY ? CASH_ACCOUNT_KEY : followMerge(rawTargetKey, await loadMergeMap());
+  const oldKey = existing?.account_key ?? null;
+  const accountChanged = !!existing && oldKey !== null && oldKey !== targetKey;
+  const isCash = targetKey === CASH_ACCOUNT_KEY;
+
   await write(async (d) => {
     await d.runAsync(
       `INSERT INTO txns (id, source, message_id, account_key, direction, amount_paise, counterparty, counterparty_norm,
          category_id, is_transfer, reference, balance_paise, avail_limit_paise, occurred_at, duplicate_of, note)
        VALUES (?, 'manual', NULL, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, NULL, ?)
-       ON CONFLICT(id) DO UPDATE SET direction = excluded.direction, amount_paise = excluded.amount_paise,
-         counterparty = excluded.counterparty, counterparty_norm = excluded.counterparty_norm,
-         category_id = excluded.category_id, occurred_at = excluded.occurred_at, note = excluded.note`,
+       ON CONFLICT(id) DO UPDATE SET account_key = excluded.account_key, direction = excluded.direction,
+         amount_paise = excluded.amount_paise, counterparty = excluded.counterparty,
+         counterparty_norm = excluded.counterparty_norm, category_id = excluded.category_id,
+         occurred_at = excluded.occurred_at, note = excluded.note`,
       txnId,
-      CASH_ACCOUNT_KEY,
+      targetKey,
       input.direction,
       input.amountPaise,
       note,
@@ -1281,34 +1331,51 @@ export async function saveCash(input: CashInput, id?: string): Promise<string> {
       input.occurredAt,
       note,
     );
+    const kindPrefix = isCash ? 'Cash entry' : 'Manual entry';
     await appendAuditTx(d, {
       kind: existing ? 'cash_edit' : 'cash_create',
-      accountKey: CASH_ACCOUNT_KEY,
+      accountKey: targetKey,
       txnId,
       label: existing
-        ? `Cash entry edited${note ? `: ${note}` : ''}`
-        : `Cash entry added${note ? `: ${note}` : ''}`,
-      beforeText: existing ? `${existing.direction} · ${existing.cat}` : null,
+        ? `${kindPrefix} edited${note ? `: ${note}` : ''}`
+        : `${kindPrefix} added${note ? `: ${note}` : ''}`,
+      beforeText: existing ? `${existing.direction} · ${existing.cat}${accountChanged ? ` · from ${oldKey}` : ''}` : null,
       afterText: `${input.direction} · ${input.categoryId}`,
       beforePaise: existing ? existing.amount_paise : null,
       afterPaise: input.amountPaise,
     });
+    if (accountChanged && oldKey) {
+      await appendAuditTx(d, {
+        kind: 'cash_edit',
+        accountKey: oldKey,
+        txnId,
+        label: `${oldKey === CASH_ACCOUNT_KEY ? 'Cash entry' : 'Manual entry'} moved out${note ? `: ${note}` : ''}`,
+        beforeText: oldKey,
+        afterText: targetKey,
+        beforePaise: existing!.amount_paise,
+        afterPaise: null,
+      });
+    }
   });
   emit('money', 'budgets', 'activity');
   void checkBudgetAlerts();
   return txnId;
 }
 
+export const saveManualEntry = saveCash;
+
 export async function deleteCash(id: string): Promise<void> {
   const existing = await getTxn(id);
+  const acctKey = existing?.account_key ?? CASH_ACCOUNT_KEY;
+  const isCash = acctKey === CASH_ACCOUNT_KEY;
   await write(async (d) => {
     await d.runAsync(`DELETE FROM txns WHERE id = ? AND source = 'manual'`, id);
     if (existing && existing.source === 'manual') {
       await appendAuditTx(d, {
         kind: 'cash_delete',
-        accountKey: CASH_ACCOUNT_KEY,
+        accountKey: acctKey,
         txnId: id,
-        label: `Cash entry deleted${existing.note ? `: ${existing.note}` : ''}`,
+        label: `${isCash ? 'Cash entry' : 'Manual entry'} deleted${existing.note ? `: ${existing.note}` : ''}`,
         beforeText: `${existing.direction} · ${existing.cat}`,
         afterText: null,
         beforePaise: existing.amount_paise,
@@ -1318,6 +1385,8 @@ export async function deleteCash(id: string): Promise<void> {
   });
   emit('money', 'budgets', 'activity');
 }
+
+export const deleteManualEntry = deleteCash;
 
 // ---------- reminders ----------
 
@@ -1749,7 +1818,7 @@ export interface AccountBalance {
 export async function accountBalances(now = Date.now()): Promise<AccountBalance[]> {
   const accounts = await listAccounts();
   const txRows = await db().getAllAsync<TxnRow>(
-    `SELECT v.* FROM v_txns v WHERE v.acct IS NOT NULL AND v.source <> 'manual'`,
+    `SELECT v.* FROM v_txns v WHERE v.acct IS NOT NULL`,
   );
   const stated = await db().getAllAsync<{ account_key: string; kind: 'balance' | 'limit'; paise: number; at: number }>(
     'SELECT account_key, kind, paise, at FROM stated_balances WHERE account_key IS NOT NULL',

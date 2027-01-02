@@ -60,12 +60,13 @@ const TxnItem = memo(function TxnItem({ t, onPress, showAccountHint, enter, inde
   const cat = categoryOf(t.cat);
   const who = t.counterparty ?? t.note ?? (t.sender_name ? t.sender_name : debit ? 'Payment' : 'Received');
   const auto = isAutoMatched(t);
+  const manual = t.source === 'manual';
   return (
     <EnterView index={index} enabled={!!enter}>
     <Pressable
       onPress={() => onPress(t.id)}
       accessibilityRole="button"
-      accessibilityLabel={`${who}, ${debit ? 'debit' : 'credit'} ${formatPaise(t.amount_paise)}, ${cat.name}, ${stamp(t.occurred_at)}${auto ? ', account picked automatically' : ''}`}
+      accessibilityLabel={`${who}, ${debit ? 'debit' : 'credit'} ${formatPaise(t.amount_paise)}, ${cat.name}, ${stamp(t.occurred_at)}${manual ? ', added by you' : ''}${auto ? ', account picked automatically' : ''}`}
       testID={`txn-${t.id}`}
       style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.surfaceAlt : colors.surface, borderBottomColor: colors.border }]}
     >
@@ -75,6 +76,7 @@ const TxnItem = memo(function TxnItem({ t, onPress, showAccountHint, enter, inde
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <Text style={{ color: colors.textMuted, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>
             {cat.name} · {stamp(t.occurred_at)}
+            {manual ? ' · Added by you' : ''}
             {showAccountHint && t.sender_name ? ` · ${t.sender_name}` : ''}
           </Text>
           {auto ? <AutoMark onPress={() => onPress(t.id)} testID={`txn-${t.id}-auto`} /> : null}
@@ -219,12 +221,17 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
     navigation.setOptions({
       title: isCash ? 'Cash' : account ? debitCardTitle(account) ?? `${displayAccountIssuer(account)}${account.last ? ` ••${account.last}` : ''}` : 'Statement',
       headerRight: isCash
-        ? () => <IconButton icon="add" label="Add cash entry" onPress={() => navigation.navigate('Cash')} testID="statement-add-cash" />
+        ? () => <IconButton icon="add" label="Add entry" onPress={() => navigation.navigate('Cash', { accountKey: CASH_ACCOUNT_KEY })} testID="statement-add-cash" />
         : account
-          ? () => <IconButton icon="git-merge-outline" label="Manage or club accounts" onPress={() => setClubOpen(true)} testID="statement-manage-club" />
+          ? () => (
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <IconButton icon="add" label="Add entry" onPress={() => navigation.navigate('Cash', { accountKey: effectiveKey })} testID="statement-add-entry" />
+                <IconButton icon="git-merge-outline" label="Manage or club accounts" onPress={() => setClubOpen(true)} testID="statement-manage-club" />
+              </View>
+            )
           : undefined,
     });
-  }, [navigation, account, isCash]);
+  }, [navigation, account, isCash, effectiveKey]);
 
   const lastClosingNote =
     monthBal?.openingPaise != null && monthBal.lastActivityAt != null ? `from ${monthLabel(monthBal.lastActivityAt)}` : null;

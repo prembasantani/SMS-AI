@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { __setDbForTests, db, migrate, type Db } from '../src/db/database';
 import * as repo from '../src/db/repo';
@@ -6,10 +6,16 @@ import { importMessages, recalculateAccounts, recordSent } from '../src/db/sync'
 import { SQLiteDatabase } from './shims/expo-sqlite';
 
 async function freshDb(): Promise<void> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(ts(2027, 1, 20, 12));
   const d = new SQLiteDatabase();
   await migrate(d as unknown as Db);
   __setDbForTests(d as unknown as Db);
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const ts = (y: number, m: number, d: number, h = 10, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 

@@ -20,12 +20,14 @@ import {
   deleteLocalTx,
   getAccount,
   getSetting,
+  K_MANUAL_MATCHES,
   listAccounts,
   listOverrides,
   pushBlockedToNative,
   refreshThreadsTx,
   reminderNotificationId,
   setSetting,
+  type ManualMatchPrompt,
 } from './repo';
 
 // ---------- progress state ----------
@@ -277,6 +279,57 @@ async function deriveTx(d: Db, m: Incoming, messageId: string, fp: string, a: An
     if (acctKey && t.totalLimitPaise != null) await d.runAsync('UPDATE accounts SET total_limit_paise = ? WHERE key = ?', t.totalLimitPaise, acctKey);
     if (acctKey && t.balancePaise != null) await setStatedBalance(d, acctKey, t.balancePaise, m.date);
     if (acctKey && t.availableLimitPaise != null) await setStatedLimit(d, acctKey, t.availableLimitPaise, m.date);
+
+    // Flag (never silently delete) any manual entry matching this SMS (same account/clubbed parent, amount, direction, ±1 day).
+    if (acctKey && dup == null) {
+      const occurredAt = t.occurredAt || m.date;
+      const mergeTarget = await d.getFirstAsync<{ target_key: string }>('SELECT target_key FROM account_merges WHERE source_key = ?', acctKey);
+      const resolvedKey = mergeTarget?.target_key ?? acctKey;
+      const matches = await d.getAllAsync<{ id: string; account_key: string; amount_paise: number; direction: 'debit' | 'credit'; occurred_at: number }>(
+        `SELECT id, account_key, amount_paise, direction, occurred_at FROM txns
+         WHERE source = 'manual' AND (account_key = ? OR account_key = ?) AND amount_paise = ? AND direction = ?
+           AND ABS(occurred_at - ?) <= 86400000
+         LIMIT 3`,
+        acctKey,
+        resolvedKey,
+        Math.round(t.amountPaise),
+        t.direction,
+        occurredAt,
+      );
+      if (matches.length > 0) {
+        const curRaw = (await d.getFirstAsync<{ value: string }>('SELECT value FROM settings WHERE key = ?', K_MANUAL_MATCHES))?.value;
+        let prompts: ManualMatchPrompt[] = [];
+        if (curRaw) {
+          try {
+            const p = JSON.parse(curRaw);
+            if (Array.isArray(p)) prompts = p as ManualMatchPrompt[];
+          } catch {
+            prompts = [];
+          }
+        }
+        let added = false;
+        for (const mm of matches) {
+          if (!prompts.some((p) => p.smsTxnId === fp && p.manualTxnId === mm.id)) {
+            prompts.push({
+              smsTxnId: fp,
+              manualTxnId: mm.id,
+              accountKey: acctKey,
+              amountPaise: mm.amount_paise,
+              direction: mm.direction,
+              occurredAt: mm.occurred_at,
+            });
+            added = true;
+          }
+        }
+        if (added) {
+          await d.runAsync(
+            'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+            K_MANUAL_MATCHES,
+            JSON.stringify(prompts.slice(-20)),
+          );
+        }
+      }
+    }
   }
   if (a.balance) {
     const ref = usableAccount(a.balance.account);
