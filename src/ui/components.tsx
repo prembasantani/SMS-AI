@@ -471,18 +471,19 @@ export function ProgressBar({ ratio, color, testID, height = 8 }: { ratio: numbe
   );
 }
 
-/** Screen title in the theme's heading font, wearing the theme's title accent (e.g. cat ears). */
+/** Screen title in the theme's heading font, with a crisp small animal head on cat/dog themes. */
 export function Title({ children, size = 21, style }: { children: string; size?: number; style?: StyleProp<TextStyle> }) {
-  const { colors, deco, fonts } = useTheme();
-  const Accent = deco.TitleAccent;
+  const { colors, deco, dark, fonts } = useTheme();
+  const Mascot = deco.Mascot;
+  const headSize = Math.round(size * 1.32);
   return (
-    <View style={{ flexShrink: 1 }}>
-      {Accent ? (
-        <View style={{ position: 'absolute', top: -size * 0.34, left: -size * 0.05 }} pointerEvents="none">
-          <Accent color={colors.primary} size={size} />
+    <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1 }}>
+      {Mascot ? (
+        <View style={{ marginRight: 7 }} pointerEvents="none">
+          <Mascot size={headSize} mood="head" colors={colors} dark={dark} />
         </View>
       ) : null}
-      <Text style={[fonts.heading, { color: colors.onHeader, fontSize: size }, style]} accessibilityRole="header" numberOfLines={1}>
+      <Text style={[fonts.heading, { color: colors.onHeader, fontSize: size, flexShrink: 1 }, style]} accessibilityRole="header" numberOfLines={1}>
         {children}
       </Text>
     </View>
@@ -603,7 +604,7 @@ export const styles = StyleSheet.create({
   emptyBody: { fontSize: 14, marginTop: 6, textAlign: 'center', lineHeight: 20, maxWidth: 300 },
   progress: { overflow: 'hidden' },
   topBar: { zIndex: 2 },
-  topBarInner: { height: 60, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
+  topBarInner: { minHeight: 60, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
   sectionTitle: { marginTop: 22, marginBottom: 8, marginHorizontal: 16 },
   notice: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, marginHorizontal: 12, marginTop: 8 },
   noticeAction: { minHeight: MIN_TOUCH, minWidth: MIN_TOUCH, justifyContent: 'center', alignItems: 'flex-end', paddingLeft: 8 },

@@ -29,6 +29,7 @@ export interface LaunchTarget {
 /** Android-only additions beyond the SmsModule contract. Safe no-ops elsewhere. */
 export interface SmsModuleExtras {
   /** Returns and clears the pending launch target. Call on startup and on onLaunchTarget. */
+  hasLaunchTarget(): boolean;
   consumeLaunchTarget(): LaunchTarget | null;
   /** Fired when a launch target is waiting (app already running). Returns unsubscribe. */
   onLaunchTarget(listener: () => void): () => void;
@@ -62,6 +63,7 @@ interface NativePawketSms {
   markMessageUnread(messageId: string): Promise<void>;
   scheduleNotification(id: string, atMillis: number, title: string, body: string): Promise<void>;
   cancelNotification(id: string): Promise<void>;
+  hasLaunchTarget(): boolean;
   consumeLaunchTarget(): LaunchTarget | null;
   addListener(event: string, listener: (payload: unknown) => void): Subscription;
 }
@@ -149,6 +151,7 @@ const Sms: SmsModule & SmsModuleExtras = {
 
   onSmsReceived: (listener) => subscribe('onSmsReceived', listener),
 
+  hasLaunchTarget: () => (native ? native.hasLaunchTarget() : false),
   consumeLaunchTarget: () => (native ? native.consumeLaunchTarget() : null),
   onLaunchTarget: (listener) => subscribe('onLaunchTarget', listener),
   onMessagesChanged: (listener) => subscribe('onMessagesChanged', listener),

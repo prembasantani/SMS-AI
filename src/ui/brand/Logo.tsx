@@ -49,25 +49,33 @@ export const MarkDot = memo(function MarkDot({ size, dot = BRAND.marigold, ring 
 
 /** Small in-app lockup for the inbox header: the mark on an accent tile, and the name. */
 export function Wordmark({ size = 22, testID }: { size?: number; testID?: string }) {
-  const { colors, fonts, radii, deco } = useTheme();
+  const { colors, fonts, radii, deco, dark } = useTheme();
   const tile = size * 1.5;
-  const Accent = deco.TitleAccent;
+  const Mascot = deco.Mascot;
+  const mascotW = Math.round(tile * 0.96);
+  const mascotH = mascotW * 0.78;
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center' }} testID={testID} accessible accessibilityRole="header" accessibilityLabel={`${APP_NAME}, ${APP_LABEL}`}>
-      {/* animal themes: the tile wears the ears, so the logo becomes the mascot's head */}
-      {Accent ? (
-        <View style={{ position: 'absolute', left: tile * 0.04, top: -tile * 0.3 }} pointerEvents="none">
-          <Accent color={colors.accent} size={tile * 0.62} />
+      {/* animal themes: the full face and front paws perch cleanly on top of the logo tile */}
+      <View style={{ alignItems: 'center', justifyContent: 'flex-end', paddingTop: Mascot ? 2 : 0 }}>
+        {Mascot ? (
+          <View style={{ marginBottom: -Math.round(mascotH * 0.14), zIndex: 2 }} pointerEvents="none">
+            <Mascot size={mascotW} mood="peek" colors={colors} dark={dark} />
+          </View>
+        ) : null}
+        <View style={{ width: tile, height: tile, borderRadius: Math.min(radii.button, tile * 0.3), backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}>
+          <Mark size={tile * 0.92} bubble={colors.onAccent} glyph={colors.accent} ring={colors.accent} />
         </View>
-      ) : null}
-      <View style={{ width: tile, height: tile, borderRadius: Math.min(radii.button, tile * 0.3), backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}>
-        <Mark size={tile * 0.92} bubble={colors.onAccent} glyph={colors.accent} ring={colors.accent} />
       </View>
-      <Text style={[fonts.display, { color: colors.onHeader, fontSize: size, marginLeft: 10, letterSpacing: 0.2 }]}>{APP_NAME}</Text>
-      <View style={{ width: 1, height: size * 0.8, backgroundColor: colors.onHeader, opacity: 0.35, marginHorizontal: 8 }} />
-      <Text style={{ color: colors.onHeader, opacity: 0.75, fontSize: size * 0.5, fontWeight: '700', letterSpacing: 0.3, flexShrink: 1 }} numberOfLines={1}>
-        {APP_LABEL}
-      </Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1, marginTop: Mascot ? Math.round(mascotH * 0.42) : 0 }}>
+        <Text style={[fonts.display, { color: colors.onHeader, fontSize: size, marginLeft: 10, letterSpacing: 0.2 }]} numberOfLines={1}>
+          {APP_NAME}
+        </Text>
+        <View style={{ width: 1, height: size * 0.8, backgroundColor: colors.onHeader, opacity: 0.35, marginHorizontal: 8 }} />
+        <Text style={{ color: colors.onHeader, opacity: 0.75, fontSize: size * 0.5, fontWeight: '700', letterSpacing: 0.3, flexShrink: 1 }} numberOfLines={1}>
+          {APP_LABEL}
+        </Text>
+      </View>
     </View>
   );
 }

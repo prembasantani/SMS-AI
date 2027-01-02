@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLive } from '../db/events';
 import { upcomingReminderCount } from '../db/repo';
 import { executeRootBack, getActiveTabName, recordTabVisit } from './backControl';
+import { markBackExit } from './startupSplash';
 import { Ionicons, type IconName } from './components';
 import { toast } from './dialogs';
 import { useSpringValue } from './motion';
@@ -154,7 +155,10 @@ function GlobalBackHandler() {
         isKeyboardVisible: () => Keyboard.isVisible(),
         dismissKeyboard: () => Keyboard.dismiss(),
         showToast: (msg) => toast(msg),
-        exitApp: () => BackHandler.exitApp(),
+        exitApp: () => {
+          markBackExit();
+          BackHandler.exitApp();
+        },
       });
       return true;
     });

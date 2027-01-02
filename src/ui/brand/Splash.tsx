@@ -17,7 +17,17 @@ const LIFT = 64;
 const MARK_TOP = (SPLASH_MARK_DP / 100) * OPTICAL_OFFSET_UNITS;
 const MASCOT = SPLASH_MARK_DP * 0.62;
 
-export function Splash({ ready, onLayout, onDone }: { ready: boolean; onLayout?: () => void; onDone: () => void }) {
+export function Splash({
+  ready,
+  start = true,
+  onLayout,
+  onDone,
+}: {
+  ready: boolean;
+  start?: boolean;
+  onLayout?: () => void;
+  onDone: () => void;
+}) {
   const { reduceMotion, deco, colors, dark, fonts } = useTheme();
   const dot = useRef(new Animated.Value(0)).current;
   const lift = useRef(new Animated.Value(0)).current;
@@ -47,6 +57,7 @@ export function Splash({ ready, onLayout, onDone }: { ready: boolean; onLayout?:
   }, [ready]);
 
   useEffect(() => {
+    if (!start) return;
     if (reduceMotion) {
       [dot, lift, name, mascot, ...labels].forEach((v) => v.setValue(1));
       const t = setTimeout(finishIntro, 450);
@@ -56,7 +67,7 @@ export function Splash({ ready, onLayout, onDone }: { ready: boolean; onLayout?:
       Animated.spring(v, { toValue: 1, useNativeDriver: NATIVE, damping: 14, stiffness: 200, mass: 0.8, restDisplacementThreshold: 0.01, restSpeedThreshold: 0.05, ...extra });
     const fade = (v: Animated.Value, duration: number) => Animated.timing(v, { toValue: 1, duration, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE });
     const at = (ms: number, a: Animated.CompositeAnimation) => Animated.sequence([Animated.delay(ms), a]);
-    // 0.08 s dot pops · 0.28 s mark lifts · 0.38 s name · 0.48 s cat · 0.60–0.82 s labels -> wait for natural finish + 300 ms hold (~1.5–1.7 s total)
+    // 0.08 s dot pops · 0.28 s mark lifts · 0.38 s name · 0.48 s mascot · 0.60–0.82 s labels -> wait for natural finish + 300 ms hold (~1.5–1.7 s total)
     const anim = Animated.parallel([
       at(80, spring(dot, { damping: 11, stiffness: 280 })),
       at(280, spring(lift, { damping: 18, stiffness: 170 })),
@@ -70,7 +81,7 @@ export function Splash({ ready, onLayout, onDone }: { ready: boolean; onLayout?:
       holdTimer = setTimeout(finishIntro, delayMs);
     };
     anim.start(({ finished }) => {
-      if (finished) scheduleFinish(300);
+      if (finished) scheduleFinish(320);
     });
     // Safety cap only in case a custom OS animation scale stalls spring settlement.
     const cap = setTimeout(() => scheduleFinish(0), 2200);
@@ -80,7 +91,7 @@ export function Splash({ ready, onLayout, onDone }: { ready: boolean; onLayout?:
       if (holdTimer) clearTimeout(holdTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [start]);
 
   const Mascot = deco.Mascot;
   const liftY = lift.interpolate({ inputRange: [0, 1], outputRange: [0, -LIFT] });

@@ -72,8 +72,15 @@ function CatHead({ mood }: { mood: NonNullable<MascotProps['mood']> }) {
   );
 }
 
-/** A ginger tabby. 'peek' shows the head and paws over an edge (splash); others show the whole cat. */
+/** A ginger tabby. 'peek' shows the head and paws over an edge (splash/header); 'head' shows the cropped head (small titles); others show the whole cat. */
 export const CatMascot = memo(function CatMascot({ size, mood = 'hello' }: MascotProps) {
+  if (mood === 'head') {
+    return (
+      <Svg width={size} height={size * 0.94} viewBox="22 8 76 72" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <CatHead mood="hello" />
+      </Svg>
+    );
+  }
   if (mood === 'peek') {
     return (
       <Svg width={size} height={size * 0.78} viewBox="0 0 120 94" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">

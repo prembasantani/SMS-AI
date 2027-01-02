@@ -40,6 +40,8 @@ object LaunchTargets {
     Bridge.emit(Bridge.EVENT_LAUNCH)
   }
 
+  fun hasPending(): Boolean = pending != null
+
   fun consume(): Target? {
     val t = pending
     pending = null

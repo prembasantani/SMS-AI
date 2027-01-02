@@ -85,7 +85,11 @@ function ThemePreview({ def, selected, onPress, dark }: { def: ThemeDef; selecte
         <View style={[styles.previewHeader, { backgroundColor: c.header }]}>
           <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: c.accent }} />
           <View style={{ width: 30, height: 5, borderRadius: 3, backgroundColor: c.text, marginLeft: 5, opacity: 0.8 }} />
-          {TitleAccent ? (
+          {Mascot ? (
+            <View style={{ marginLeft: 4 }}>
+              <Mascot size={15} mood="head" colors={c} dark={dark} />
+            </View>
+          ) : TitleAccent ? (
             <View style={{ marginLeft: 4 }}>
               <TitleAccent color={c.primary} size={13} />
             </View>

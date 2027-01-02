@@ -299,6 +299,11 @@ class PawketSmsModule : Module() {
       Scheduler.cancel(context, id)
     }
 
+    /** True when a notification or sms: link launch target is waiting to be opened. */
+    Function("hasLaunchTarget") {
+      LaunchTargets.hasPending()
+    }
+
     /** Returns and clears the pending compose/open target, or null. */
     Function("consumeLaunchTarget") {
       val t = LaunchTargets.consume() ?: return@Function null

@@ -79,6 +79,14 @@ export const native = {
     return Sms.deleteMessages(ids);
   },
   openDefaultAppsSettings: () => guard<void>(undefined, () => Sms.openDefaultAppsSettings()),
+  hasLaunchTarget(): boolean {
+    if (!smsAvailable()) return false;
+    try {
+      return typeof Sms.hasLaunchTarget === 'function' ? Sms.hasLaunchTarget() : false;
+    } catch {
+      return false;
+    }
+  },
   consumeLaunchTarget(): LaunchTarget | null {
     if (!smsAvailable()) return null;
     try {

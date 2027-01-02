@@ -11,11 +11,13 @@ import { native, smsAvailable } from './src/db/native';
 import { findThreadKey, getSetting, messageCount, pushBlockedToNative, setSetting } from './src/db/repo';
 import { importMessages, loadDemoData, syncNow } from './src/db/sync';
 import { AppContext } from './src/ui/appContext';
+import { resetTabHistory } from './src/ui/backControl';
 import { APP_NAME, BRAND } from './src/ui/brand/logo';
 import { Splash } from './src/ui/brand/Splash';
 import type { RootStackParamList } from './src/ui/navTypes';
 import { RootNavigator } from './src/ui/navigation';
 import { PermissionGate } from './src/ui/screens/Gate';
+import { consumePendingBackExit, handleAppStateTransition, shouldShowSplashOnBoot, type AppStateValue } from './src/ui/startupSplash';
 import { SETTING_ACCENT, SETTING_MODE, SETTING_THEME, ThemeProvider, useTheme, type ThemeInit, type ThemePref } from './src/ui/theme';
 import { DEFAULT_THEME, FONT_FILES } from './src/ui/themes';
 
@@ -25,12 +27,14 @@ if (Platform.OS !== 'web') void SplashScreen.preventAutoHideAsync().catch(() => 
 const navRef = createNavigationContainerRef<RootStackParamList>();
 
 /** Opens what another app or our notification asked for ("send SMS to", notification tap). */
-async function openLaunchTarget(): Promise<void> {
+async function openLaunchTarget(onOpen?: () => void): Promise<boolean> {
   const target = native.consumeLaunchTarget();
-  if (!target) return;
+  if (!target) return false;
+  onOpen?.();
   const address = target.addresses[0] ?? null;
   const key = await findThreadKey(target.threadId, address);
   const go = () => {
+    resetTabHistory();
     // Anchor notifications and external links onto Home (Messages) so Back always returns Home first.
     if (key && !target.body) {
       navRef.reset({
@@ -52,12 +56,27 @@ async function openLaunchTarget(): Promise<void> {
   };
   if (navRef.isReady()) go();
   else setTimeout(go, 500);
+  return true;
+}
+
+function resetToHome(): void {
+  resetTabHistory();
+  const go = () => {
+    navRef.reset({
+      index: 0,
+      routes: [{ name: 'Tabs', params: { screen: 'Messages' } }],
+    });
+  };
+  if (navRef.isReady()) go();
+  else setTimeout(go, 200);
 }
 
 interface Boot {
   theme: ThemeInit;
   /** SMS permission is there and the default-app question was asked before: no gate needed */
   ready: boolean;
+  /** false when opened directly from a notification or external sms: link */
+  showSplash: boolean;
 }
 
 function asMode(v: string | null): ThemePref {
@@ -81,10 +100,15 @@ async function boot(): Promise<Boot> {
     const [perms, asked] = await Promise.all([native.hasPermissions(), getSetting('ui.defaultAsked')]);
     ready = perms && asked === '1';
   }
-  return { theme: { mode: asMode(mode ?? legacyMode), themeId: themeId ?? DEFAULT_THEME, accent }, ready };
+  const hasLaunchTarget = smsAvailable() ? native.hasLaunchTarget() : false;
+  return {
+    theme: { mode: asMode(mode ?? legacyMode), themeId: themeId ?? DEFAULT_THEME, accent },
+    ready,
+    showSplash: shouldShowSplashOnBoot({ hasLaunchTarget }),
+  };
 }
 
-function Shell() {
+function Shell({ onDismissSplash }: { onDismissSplash: () => void }) {
   const { colors, dark } = useTheme();
 
   // keep the index fresh: on start, on resume and whenever the native side stores a new SMS
@@ -92,10 +116,10 @@ function Shell() {
     if (!smsAvailable()) return;
     void syncNow();
     void pushBlockedToNative();
-    void openLaunchTarget();
+    void openLaunchTarget(onDismissSplash);
     const offReceived = native.onSmsReceived(() => void syncNow());
     const offChanged = native.onMessagesChanged(() => void syncNow());
-    const offLaunch = native.onLaunchTarget(() => void openLaunchTarget());
+    const offLaunch = native.onLaunchTarget(() => void openLaunchTarget(onDismissSplash));
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') void syncNow();
     });
@@ -105,7 +129,7 @@ function Shell() {
       offLaunch();
       sub.remove();
     };
-  }, []);
+  }, [onDismissSplash]);
 
   const navTheme: Theme = useMemo(() => {
     const base = dark ? DarkTheme : DefaultTheme;
@@ -126,29 +150,83 @@ function Shell() {
   );
 }
 
-function Main({ initialReady }: { initialReady: boolean }) {
+function Main({ initialReady, initialSplash }: { initialReady: boolean; initialSplash: boolean }) {
   const { dark, colors } = useTheme();
-  const [splash, setSplash] = useState(true);
+  const [splash, setSplash] = useState(() => {
+    const pendingBack = consumePendingBackExit();
+    return initialSplash || (pendingBack && !smsAvailable());
+  });
+  const [splashStart, setSplashStart] = useState(() => Platform.OS === 'web');
+  const [splashKey, setSplashKey] = useState(0);
   const [gatePassed, setGatePassed] = useState(initialReady);
   const ctx = useMemo(() => ({ finishOnboarding: () => setGatePassed(true) }), []);
+  const appStateRef = React.useRef<AppStateValue>(AppState.currentState as AppStateValue);
+
+  const dismissSplash = useCallback(() => {
+    setSplash(false);
+    setSplashStart(true);
+  }, []);
 
   const hideSystemSplash = useCallback(() => {
-    if (Platform.OS === 'web') return;
-    // one frame later, so the JS splash is painted before the system one goes
+    if (Platform.OS === 'web') {
+      setSplashStart(true);
+      return;
+    }
+    // Wait one painted frame so the JS splash's identical first frame replaces the system splash with no jump,
+    // and only THEN start the animated springs.
     requestAnimationFrame(() => {
       try {
         SplashScreen.hide();
       } catch {
         // already hidden
       }
+      setSplashStart(true);
     });
+  }, []);
+
+  // When skipping splash on boot (opened from notification or link), hide system splash immediately.
+  useEffect(() => {
+    if (!initialSplash && Platform.OS !== 'web') {
+      requestAnimationFrame(() => {
+        try {
+          SplashScreen.hide();
+        } catch {
+          // already hidden
+        }
+      });
+    }
+  }, [initialSplash]);
+
+  // Replay the startup animation when reopening after a Back exit (even if the process stayed alive).
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      const prev = appStateRef.current;
+      appStateRef.current = next as AppStateValue;
+      const hasLaunchTarget = smsAvailable() ? native.hasLaunchTarget() : false;
+      const action = handleAppStateTransition(prev, next as AppStateValue, { hasLaunchTarget });
+      if (action === 'replay') {
+        resetToHome();
+        setSplashKey((k) => k + 1);
+        setSplashStart(true);
+        setSplash(true);
+      }
+    });
+    return () => sub.remove();
   }, []);
 
   return (
     <AppContext.Provider value={ctx}>
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
-        {gatePassed ? <Shell /> : !splash ? <PermissionGate onDone={() => setGatePassed(true)} /> : null}
-        {splash ? <Splash ready onLayout={hideSystemSplash} onDone={() => setSplash(false)} /> : null}
+        {gatePassed ? <Shell onDismissSplash={dismissSplash} /> : !splash ? <PermissionGate onDone={() => setGatePassed(true)} /> : null}
+        {splash ? (
+          <Splash
+            key={splashKey}
+            ready
+            start={splashStart}
+            onLayout={splashKey === 0 ? hideSystemSplash : undefined}
+            onDone={() => setSplash(false)}
+          />
+        ) : null}
       </View>
       <StatusBar style={splash ? 'light' : dark ? 'light' : 'dark'} />
     </AppContext.Provider>
@@ -190,7 +268,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <ThemeProvider initial={state.theme}>
-        <Main initialReady={state.ready} />
+        <Main initialReady={state.ready} initialSplash={state.showSplash} />
       </ThemeProvider>
     </SafeAreaProvider>
   );

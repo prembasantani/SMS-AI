@@ -98,7 +98,7 @@ export interface Motion {
   stagger: number;
 }
 
-export type MascotMood = 'hello' | 'sleep' | 'peek' | 'happy';
+export type MascotMood = 'hello' | 'sleep' | 'peek' | 'happy' | 'head';
 
 export interface MascotProps {
   size: number;
