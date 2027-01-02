@@ -57,13 +57,38 @@ class DeliveryStatusTest {
   }
 
   @Test fun retryAndAttemptGuards() {
-    assertTrue(DeliveryStatus.canRetry(SmsStore.TYPE_FAILED, SmsStore.TYPE_FAILED, 10L, emptySet()))
-    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_SENT, SmsStore.TYPE_FAILED, 10L, emptySet()))
-    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_OUTBOX, SmsStore.TYPE_FAILED, 10L, emptySet()))
-    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_FAILED, SmsStore.TYPE_FAILED, 10L, setOf(10L)))
-    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_FAILED, SmsStore.TYPE_FAILED, -1L, emptySet()))
+    assertTrue(DeliveryStatus.canRetry(SmsStore.TYPE_FAILED, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, 10L, emptySet()))
+    assertTrue(DeliveryStatus.canRetry(SmsStore.TYPE_OUTBOX, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, 10L, emptySet()))
+    assertTrue(DeliveryStatus.canRetry(SmsStore.TYPE_QUEUED, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, 10L, emptySet()))
+    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_SENT, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, 10L, emptySet()))
+    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_INBOX, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, 10L, emptySet()))
+    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_FAILED, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, 10L, setOf(10L)))
+    assertFalse(DeliveryStatus.canRetry(SmsStore.TYPE_FAILED, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, -1L, emptySet()))
 
     assertTrue(DeliveryStatus.isCurrentAttempt(5L, 5L))
     assertFalse(DeliveryStatus.isCurrentAttempt(5L, 4L))
+    assertFalse(DeliveryStatus.isCurrentAttempt(5L, 0L))
+    assertFalse(DeliveryStatus.isCurrentAttempt(0L, 0L))
+  }
+
+  @Test fun verifiesRealStatusReportOnly() {
+    assertTrue(DeliveryStatus.isVerifiedDelivery(pduPresent = true, isStatusReport = true, format = "3gpp", tpStatus = 0))
+    assertTrue(DeliveryStatus.isVerifiedDelivery(pduPresent = true, isStatusReport = true, format = "3gpp2", tpStatus = 0))
+    // Missing PDU or non-status-report MUST NEVER be treated as Delivered even if tpStatus == 0
+    assertFalse(DeliveryStatus.isVerifiedDelivery(pduPresent = false, isStatusReport = true, format = "3gpp", tpStatus = 0))
+    assertFalse(DeliveryStatus.isVerifiedDelivery(pduPresent = true, isStatusReport = false, format = "3gpp", tpStatus = 0))
+    assertFalse(DeliveryStatus.isVerifiedDelivery(pduPresent = true, isStatusReport = true, format = "bogus", tpStatus = 0))
+    assertFalse(DeliveryStatus.isVerifiedDelivery(pduPresent = true, isStatusReport = true, format = "3gpp", tpStatus = 0x20))
+    assertEquals(DeliveryStatus.STATUS_NONE, DeliveryStatus.deliveryStatusFromReport(true, false, "3gpp", 0))
+    assertEquals(DeliveryStatus.STATUS_COMPLETE, DeliveryStatus.deliveryStatusFromReport(true, true, "3gpp", 0))
+  }
+
+  @Test fun formatsSentErrorReasonsAndDiagJson() {
+    assertEquals("No mobile network", DeliveryStatus.sentErrorReason(4, 4))
+    assertEquals("Airplane mode or radio off", DeliveryStatus.sentErrorReason(2, 2))
+    assertTrue(DeliveryStatus.sentErrorReason(1, 0).contains("SIM balance"))
+    assertEquals("Carrier rejected send (error 28)", DeliveryStatus.sentErrorReason(1, 28))
+    val json = DeliveryStatus.formatDiagJson(mapOf("messageId" to 7, "rawStatus" to 0, "verified" to true, "reportFormat" to "3gpp", "skip" to null))
+    assertEquals("""{"messageId":7,"rawStatus":0,"verified":true,"reportFormat":"3gpp"}""", json)
   }
 }

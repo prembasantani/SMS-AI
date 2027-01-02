@@ -252,12 +252,14 @@ object Notifier {
     post(context, "mms:${System.currentTimeMillis()}", ID_MMS, n)
   }
 
-  fun showSendFailed(context: Context, address: String, threadId: Long?) {
+  fun showSendFailed(context: Context, address: String, threadId: Long?, reason: String? = null) {
     val name = Addresses.contactName(context, address) ?: address
+    val why = reason?.takeIf { it.isNotBlank() }?.let { "$it. " } ?: ""
     val n = NotificationCompat.Builder(context, CH_ALERTS)
       .setSmallIcon(smallIcon())
       .setContentTitle("Message not sent")
-      .setContentText("To $name. Open Pawket to retry.")
+      .setContentText("To $name. ${why}Open Pawket to retry.")
+      .setStyle(NotificationCompat.BigTextStyle().bigText("To $name. ${why}Open Pawket to retry."))
       .setCategory(NotificationCompat.CATEGORY_ERROR)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)

@@ -12,12 +12,20 @@ export interface DeviceSms {
   type: 'inbox' | 'sent' | 'outbox' | 'failed' | 'draft';
   subId: number; // -1 if unknown
   deliveryStatus?: DeliveryStatus;
+  /** Epoch millis when a verified carrier status report confirmed delivery to phone. */
+  deliveryTime?: number | null;
+  /** JSON/compact callback diagnostic recorded per send/delivery attempt. */
+  deliveryDiag?: string | null;
 }
 
 export interface SimInfo {
   subId: number;
   slot: number;
   label: string;
+  /** True when this subscription is the phone's default SMS SIM. */
+  isDefaultSms?: boolean;
+  /** True when this subscription is the phone's mobile data SIM. */
+  isDefaultData?: boolean;
 }
 
 /** Runtime permission groups asked for together by requestRuntimePermissions(). */
@@ -78,8 +86,8 @@ export interface SmsModule {
   /** newest first; sinceDate exclusive (0 = all); paginate with beforeDate (0 = none) */
   getMessages(options: { sinceDate: number; beforeDate: number; limit: number }): Promise<DeviceSms[]>;
   sendSms(address: string, body: string, subId: number): Promise<SentRow | null>;
-  /** Safely retries a failed outgoing SMS row (reuses the same row, no duplicates). */
-  retrySms?(messageId: string): Promise<boolean>;
+  /** Safely retries a failed or pending outgoing SMS row (reuses the same row, no duplicates). */
+  retrySms?(messageId: string, subId?: number): Promise<boolean>;
   markThreadRead(threadId: string): Promise<void>;
   /** only works while default app; returns count deleted */
   deleteMessages(ids: string[]): Promise<number>;

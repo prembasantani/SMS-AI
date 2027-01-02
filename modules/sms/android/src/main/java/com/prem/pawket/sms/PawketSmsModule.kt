@@ -155,17 +155,21 @@ class PawketSmsModule : Module() {
       SmsStore.query(ctx, where.joinToString(" AND ").ifEmpty { null }, args.toTypedArray().ifEmpty { null }, limit)
         .mapNotNull { r ->
           val type = SmsStore.typeName(r.type) ?: return@mapNotNull null
-          mapOf(
-            "id" to r.id.toString(),
-            "threadId" to r.threadId.toString(),
-            "address" to r.address,
-            "body" to r.body,
-            "date" to r.date.toDouble(),
-            "read" to r.read,
-            "type" to type,
-            "subId" to r.subId,
-            "deliveryStatus" to DeliveryStatus.statusName(r.status),
-          )
+          val diag = SmsSender.getDeliveryDiag(ctx, r.id)
+          val delivTime = SmsSender.getDeliveryTime(ctx, r.id)
+          val m = HashMap<String, Any>(12)
+          m["id"] = r.id.toString()
+          m["threadId"] = r.threadId.toString()
+          m["address"] = r.address
+          m["body"] = r.body
+          m["date"] = r.date.toDouble()
+          m["read"] = r.read
+          m["type"] = type
+          m["subId"] = r.subId
+          m["deliveryStatus"] = DeliveryStatus.statusName(r.status)
+          if (delivTime != null) m["deliveryTime"] = delivTime.toDouble()
+          if (diag != null) m["deliveryDiag"] = diag
+          m
         }
     }
 
@@ -193,11 +197,11 @@ class PawketSmsModule : Module() {
       }
     }
 
-    AsyncFunction("retrySms") { messageId: String ->
+    AsyncFunction("retrySms") { messageId: String, subId: Int ->
       if (!granted(Manifest.permission.SEND_SMS)) throw CodedException("E_PERMISSION", "SEND_SMS not granted", null)
       val id = messageId.toLongOrNull() ?: throw CodedException("E_INVALID", "invalid message id", null)
       try {
-        SmsSender.retry(context, id)
+        SmsSender.retry(context, id, subId)
       } catch (e: IllegalStateException) {
         throw CodedException("E_RETRY", e.message ?: "cannot retry message", e)
       } catch (e: Exception) {
@@ -223,11 +227,23 @@ class PawketSmsModule : Module() {
       if (!granted(Manifest.permission.READ_PHONE_STATE)) return@AsyncFunction emptyList<Map<String, Any>>()
       val sm = ctx.getSystemService(SubscriptionManager::class.java) ?: return@AsyncFunction emptyList<Map<String, Any>>()
       try {
+        val defaultSms = try {
+          SubscriptionManager.getDefaultSmsSubscriptionId().let {
+            if (it >= 0 && it != SubscriptionManager.INVALID_SUBSCRIPTION_ID) it else -1
+          }
+        } catch (_: Exception) { -1 }
+        val defaultData = try {
+          SubscriptionManager.getDefaultDataSubscriptionId().let {
+            if (it >= 0 && it != SubscriptionManager.INVALID_SUBSCRIPTION_ID) it else -1
+          }
+        } catch (_: Exception) { -1 }
         sm.activeSubscriptionInfoList.orEmpty().map { s ->
           mapOf(
             "subId" to s.subscriptionId,
             "slot" to s.simSlotIndex,
             "label" to (s.displayName?.toString()?.takeIf { it.isNotBlank() } ?: s.carrierName?.toString() ?: "SIM ${s.simSlotIndex + 1}"),
+            "isDefaultSms" to (s.subscriptionId == defaultSms),
+            "isDefaultData" to (s.subscriptionId == defaultData),
           )
         }
       } catch (e: SecurityException) {

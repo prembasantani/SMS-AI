@@ -188,6 +188,10 @@ export interface MessageRow {
   isMine: boolean;
   /** v5: carrier delivery report state ('delivered' | 'pending' | 'failed' | 'none' | null). Never invented. */
   delivery_status: string | null;
+  /** Epoch millis when a verified carrier status report confirmed delivery to phone. Null for older rows. */
+  delivery_time: number | null;
+  /** Per-attempt send/delivery callback diagnostic (JSON string). Null for older rows. */
+  delivery_diag: string | null;
 }
 
 /** Device store types the user wrote. Drafts are never imported. */
@@ -207,21 +211,27 @@ export async function listMessages(threadKey: string, limit: number): Promise<Me
 }
 
 /**
- * Safely retries a FAILED outgoing device SMS row without inserting duplicates or touching Money/ledger data.
+ * Safely retries a FAILED or pending (outbox/queued) outgoing device SMS row without inserting
+ * duplicates or touching Money/ledger data. Optional `subId` lets the user choose either SIM.
  */
-export async function retryMessage(id: string): Promise<boolean> {
-  const row = await db().getFirstAsync<{ id: string; source: string; device_id: string | null; thread_key: string; box: string }>(
-    'SELECT id, source, device_id, thread_key, box FROM messages WHERE id = ?',
+export async function retryMessage(id: string, subId = -1): Promise<boolean> {
+  const row = await db().getFirstAsync<{ id: string; source: string; device_id: string | null; thread_key: string; box: string; sub_id: number }>(
+    'SELECT id, source, device_id, thread_key, box, sub_id FROM messages WHERE id = ?',
     id,
   );
-  if (!row || row.source !== 'device' || !row.device_id || row.box !== 'failed') return false;
+  if (!row || row.source !== 'device' || !row.device_id) return false;
+  if (row.box !== 'failed' && row.box !== 'outbox' && row.box !== 'queued') return false;
   if (!smsAvailable()) throw new AndroidOnlyError('Retrying SMS');
-  const ok = await native.retrySms(row.device_id);
+  const nextSub = subId >= 0 ? subId : row.sub_id;
+  const ok = await native.retrySms(row.device_id, subId);
   if (!ok) return false;
   await write(async (d) => {
     await d.runAsync(
-      `UPDATE messages SET box = 'outbox', delivery_status = 'pending', date = ? WHERE id = ? AND box = 'failed'`,
+      `UPDATE messages
+       SET box = 'outbox', delivery_status = 'pending', delivery_time = NULL, date = ?, sub_id = ?
+       WHERE id = ? AND box IN ('failed', 'outbox', 'queued')`,
       Date.now(),
+      nextSub,
       row.id,
     );
     await refreshThreadsTx([row.thread_key]);

@@ -288,4 +288,8 @@ export const MIGRATIONS: string[] = [
     muted INTEGER NOT NULL DEFAULT 0
   );
   `,
+  `
+  ALTER TABLE messages ADD COLUMN delivery_time INTEGER;
+  ALTER TABLE messages ADD COLUMN delivery_diag TEXT;
+  `,
 ];

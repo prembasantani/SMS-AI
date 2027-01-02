@@ -22,18 +22,22 @@ object InlineReply {
   }
 
   /**
-   * Picks the SIM subscription ID for inline reply:
-   * 1. Conversation's last used SIM (if valid >= 0)
-   * 2. Incoming notification message's SIM (if valid >= 0)
-   * 3. System default SMS subscription ID (if valid >= 0)
-   * 4. -1 (let Android use default)
-   * Never silently switches away from a known conversation SIM.
+   * Picks the SIM subscription ID for inline reply (and default composer selection):
+   * 1. Phone's default SMS SIM (if valid >= 0 and active when activeSubIds is provided)
+   * 2. Mobile data SIM (when SMS default is unset / "Ask every time")
+   * 3. First active SIM (if any)
+   * 4. -1 (let Android pick)
+   * Last-used or incoming SIM must never override the phone's default SMS SIM.
    */
-  fun chooseSubId(threadLastSubId: Int, incomingSubId: Int, defaultSmsSubId: Int): Int = when {
-    threadLastSubId >= 0 -> threadLastSubId
-    incomingSubId >= 0 -> incomingSubId
-    defaultSmsSubId >= 0 -> defaultSmsSubId
-    else -> -1
+  fun chooseSubId(
+    defaultSmsSubId: Int,
+    defaultDataSubId: Int,
+    activeSubIds: List<Int> = emptyList(),
+  ): Int {
+    val active = activeSubIds.filter { it >= 0 }
+    if (defaultSmsSubId >= 0 && (active.isEmpty() || active.contains(defaultSmsSubId))) return defaultSmsSubId
+    if (defaultDataSubId >= 0 && (active.isEmpty() || active.contains(defaultDataSubId))) return defaultDataSubId
+    return active.firstOrNull() ?: -1
   }
 
   /** Tracks recent broadcast keys to avoid duplicate sends from repeated RemoteInput broadcasts. */

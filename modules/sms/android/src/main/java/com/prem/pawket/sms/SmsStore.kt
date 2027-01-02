@@ -269,8 +269,8 @@ object SmsStore {
   }
 
   /**
-   * Atomically resets a FAILED row back to OUTBOX for safe retry without inserting a duplicate.
-   * Returns 1 if claimed, 0 if the row is no longer FAILED.
+   * Atomically resets a FAILED or pending (OUTBOX/QUEUED) row back to OUTBOX for safe retry
+   * without inserting a duplicate. Returns 1 if claimed, 0 if the row is already SENT/INBOX/etc.
    */
   fun resetForRetry(context: Context, uri: Uri, subId: Int): Int {
     val values = ContentValues().apply {
@@ -281,7 +281,12 @@ object SmsStore {
       if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
     }
     return try {
-      context.contentResolver.update(uri, values, "${Telephony.Sms.TYPE}=?", arrayOf(TYPE_FAILED.toString()))
+      context.contentResolver.update(
+        uri,
+        values,
+        "${Telephony.Sms.TYPE} IN (?,?,?)",
+        arrayOf(TYPE_FAILED.toString(), TYPE_OUTBOX.toString(), TYPE_QUEUED.toString()),
+      )
     } catch (e: Exception) {
       Log.e(TAG, "retry reset failed", e)
       0

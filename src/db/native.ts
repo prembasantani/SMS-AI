@@ -67,11 +67,11 @@ export const native = {
     return Sms.sendSms(address, body, subId);
   },
   listContacts: () => guard<Array<{ name: string; number: string }>>([], () => Sms.listContacts()),
-  /** Safely retries a failed outgoing SMS row (reuses the same system row). */
-  async retrySms(messageId: string): Promise<boolean> {
+  /** Safely retries a failed or pending outgoing SMS row (reuses the same system row). */
+  async retrySms(messageId: string, subId = -1): Promise<boolean> {
     if (!smsAvailable()) throw new AndroidOnlyError('Retrying SMS');
     if (typeof Sms.retrySms !== 'function') throw new Error('Retry is not available in this build');
-    return Sms.retrySms(messageId);
+    return Sms.retrySms(messageId, subId);
   },
   /** Throws when unavailable. Returns the number deleted from the system store. */
   async deleteMessages(ids: string[]): Promise<number> {

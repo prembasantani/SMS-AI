@@ -92,27 +92,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
       Notifier.showSendFailed(app, address, threadId.takeIf { it > 0 })
       return
     }
-    val threadLastSub = if (threadId > 0) {
-      try {
-        val sentSub = SmsStore.query(
-          app,
-          "${android.provider.Telephony.Sms.THREAD_ID}=? AND ${android.provider.Telephony.Sms.TYPE} IN (${SmsStore.TYPE_SENT},${SmsStore.TYPE_OUTBOX},${SmsStore.TYPE_FAILED})",
-          arrayOf(threadId.toString()),
-          1,
-        ).firstOrNull()?.subId ?: -1
-        if (sentSub >= 0) sentSub else {
-          SmsStore.query(app, "${android.provider.Telephony.Sms.THREAD_ID}=?", arrayOf(threadId.toString()), 1)
-            .firstOrNull()?.subId ?: -1
-        }
-      } catch (_: Exception) { -1 }
-    } else -1
-    val defaultSub = try {
+    val defaultSmsSub = try {
       SubscriptionManager.getDefaultSmsSubscriptionId().let {
         if (it >= 0 && it != SubscriptionManager.INVALID_SUBSCRIPTION_ID) it else -1
       }
     } catch (_: Exception) { -1 }
+    val defaultDataSub = try {
+      SubscriptionManager.getDefaultDataSubscriptionId().let {
+        if (it >= 0 && it != SubscriptionManager.INVALID_SUBSCRIPTION_ID) it else -1
+      }
+    } catch (_: Exception) { -1 }
+    val activeSubIds = try {
+      if (ContextCompat.checkSelfPermission(app, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+        app.getSystemService(SubscriptionManager::class.java)
+          ?.activeSubscriptionInfoList
+          .orEmpty()
+          .map { it.subscriptionId }
+      } else emptyList()
+    } catch (_: Exception) { emptyList() }
 
-    val subId = InlineReply.chooseSubId(threadLastSub, incomingSubId, defaultSub)
+    val subId = InlineReply.chooseSubId(defaultSmsSub, defaultDataSub, activeSubIds)
+    @Suppress("UNUSED_VARIABLE")
+    val _ignoredIncomingSub = incomingSubId
     SmsSender.send(app, address, replyText, subId)
     if (threadId > 0) SmsStore.markThreadRead(app, threadId)
     Notifier.cancelThread(app, threadId)

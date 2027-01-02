@@ -29,6 +29,8 @@ import type { RootProps } from '../navTypes';
 import { useTheme } from '../theme';
 import { alpha, readable } from '../themes';
 import { TxnSheet } from '../TxnSheet';
+import { pickDefaultSim, simLabelFor } from '../sim';
+import { formatDateTime, messageStatusView, parseDeliveryDiag } from '../messageStatus';
 
 const PAGE = 100;
 
@@ -80,6 +82,7 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [sims, setSims] = useState<SimInfo[]>([]);
   const [subId, setSubId] = useState<number>(-1);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [activeTargetId, setActiveTargetId] = useState<string | null>(highlightMessageId ?? null);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [matches, setMatches] = useState<string[]>([]);
@@ -88,6 +91,18 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
 
   const { data: thread } = useLive(() => getThread(key), [key], ['messages', 'blocked']);
   const { data: messages } = useLive(() => listMessages(key, limit), [key, limit], ['messages', 'money']);
+
+  // Keep a 15s tick while any outgoing message is pending so >2m flips to "Waiting for network" live.
+  const hasPending = useMemo(
+    () => (messages ?? []).some((m) => m.isMine && (m.box === 'outbox' || m.box === 'queued')),
+    [messages],
+  );
+  useEffect(() => {
+    if (!hasPending) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(id);
+  }, [hasPending]);
 
   const name = thread?.name ?? route.params.name ?? route.params.address ?? key;
   const address = thread?.address ?? route.params.address ?? key;
@@ -188,12 +203,16 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
 
   useEffect(() => {
     if (!smsAvailable()) return;
+    let alive = true;
     void native.getSims().then((s) => {
+      if (!alive) return;
       setSims(s);
-      setSubId((cur) => (cur !== -1 ? cur : thread?.last_sub_id && s.some((x) => x.subId === thread.last_sub_id) ? thread.last_sub_id : s[0]?.subId ?? -1));
+      setSubId(pickDefaultSim(s));
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => {
+      alive = false;
+    };
+  }, [key]);
 
   const send = async () => {
     const body = text.trim();
@@ -222,14 +241,20 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
     toast(`${what} copied`);
   }, []);
 
-  const onLongPress = useCallback((m: MessageRow) => setSelected(m), []);
+  const onOpenDetails = useCallback((m: MessageRow) => {
+    setNowMs(Date.now());
+    setSelected(m);
+  }, []);
   const onCopyOtp = useCallback((otp: string) => void copy(otp, `OTP ${otp}`), [copy]);
   const onOpenTxn = useCallback((id: string) => setTxnId(id), []);
+
+  const showBubbleSim = sims.length >= 2;
 
   const renderItem = useCallback(
     ({ item, index }: { item: MessageRow; index: number }) => {
       const pos = positionOf(messages ?? [], index);
       const highlighted = item.id === flashId || (!!searchQuery && !matchBarDismissed && item.id === activeTargetId);
+      const simName = showBubbleSim ? simLabelFor(sims, item.sub_id) : null;
       return (
         <View>
           {pos.day ? (
@@ -240,16 +265,53 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
               </View>
             </View>
           ) : null}
-          <Bubble m={item} pos={pos} highlighted={highlighted} onLongPress={onLongPress} onCopyOtp={onCopyOtp} onOpenTxn={onOpenTxn} />
+          <Bubble
+            m={item}
+            pos={pos}
+            nowMs={nowMs}
+            simName={simName}
+            highlighted={highlighted}
+            onPress={onOpenDetails}
+            onLongPress={onOpenDetails}
+            onCopyOtp={onCopyOtp}
+            onOpenTxn={onOpenTxn}
+          />
         </View>
       );
     },
-    [messages, colors, Ornament, flashId, searchQuery, matchBarDismissed, activeTargetId, onLongPress, onCopyOtp, onOpenTxn],
+    [messages, colors, Ornament, flashId, searchQuery, matchBarDismissed, activeTargetId, nowMs, showBubbleSim, sims, onOpenDetails, onCopyOtp, onOpenTxn],
+  );
+
+  const runRetry = useCallback(
+    async (m: MessageRow, targetSubId: number) => {
+      if (retryingId) return;
+      const isPending = m.box === 'outbox' || m.box === 'queued';
+      if (isPending) {
+        const ok = await confirm(
+          'Resend pending message?',
+          'This message is still waiting to send. Resending it may deliver it twice.',
+          'Resend',
+          false,
+        );
+        if (!ok) return;
+      }
+      setSelected(null);
+      setRetryingId(m.id);
+      try {
+        const ok = await retryMessage(m.id, targetSubId);
+        if (ok) toast('Retrying…');
+        else info('Could not retry', 'This message is already retrying or has already been sent.');
+      } catch (e) {
+        info('Could not retry', errorText(e));
+      } finally {
+        setRetryingId(null);
+      }
+    },
+    [retryingId],
   );
 
   const simLabel = useMemo(() => {
-    const s = sims.find((x) => x.subId === subId);
-    return s ? s.label || `SIM ${s.slot + 1}` : 'SIM';
+    return simLabelFor(sims, subId) ?? (sims[0]?.label || (sims[0] ? `SIM ${sims[0].slot + 1}` : 'SIM'));
   }, [sims, subId]);
 
   const hasText = text.trim().length > 0;
@@ -314,20 +376,32 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
         {canSend ? (
           <>
             <View style={[styles.inputWrap, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-              {sims.length > 1 ? (
-                <Pressable
-                  onPress={() => {
-                    const i = sims.findIndex((s) => s.subId === subId);
-                    setSubId(sims[(i + 1) % sims.length].subId);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Sending from ${simLabel}. Tap to switch SIM`}
-                  testID="sim-picker"
-                  style={[styles.sim, { backgroundColor: colors.primarySoft }]}
-                >
-                  <Ionicons name="cellular-outline" size={13} color={colors.primary} />
-                  <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '800', marginLeft: 4 }}>{simLabel}</Text>
-                </Pressable>
+              {sims.length >= 1 ? (
+                sims.length > 1 ? (
+                  <Pressable
+                    onPress={() => {
+                      const i = sims.findIndex((s) => s.subId === subId);
+                      setSubId(sims[(i + 1) % sims.length].subId);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Sending from ${simLabel}. Tap to switch SIM`}
+                    testID="sim-picker"
+                    style={[styles.sim, { backgroundColor: colors.primarySoft }]}
+                  >
+                    <Ionicons name="cellular-outline" size={13} color={colors.onPrimarySoft} />
+                    <Text style={{ color: colors.onPrimarySoft, fontSize: 12, fontWeight: '800', marginLeft: 4 }}>{simLabel}</Text>
+                  </Pressable>
+                ) : (
+                  <View
+                    accessibilityRole="text"
+                    accessibilityLabel={`Sending from ${simLabel}`}
+                    testID="sim-picker"
+                    style={[styles.sim, { backgroundColor: colors.primarySoft }]}
+                  >
+                    <Ionicons name="cellular-outline" size={13} color={colors.onPrimarySoft} />
+                    <Text style={{ color: colors.onPrimarySoft, fontSize: 12, fontWeight: '800', marginLeft: 4 }}>{simLabel}</Text>
+                  </View>
+                )
               ) : null}
               <TextInput
                 value={text}
@@ -398,30 +472,59 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
         ]}
       />
 
-      <Sheet visible={!!selected} onClose={() => setSelected(null)} testID="message-actions">
-        {selected?.isMine && selected.box === 'failed' && selected.source === 'device' ? (
-          <SheetRow
-            icon="refresh-outline"
-            label={retryingId === selected.id ? 'Retrying…' : 'Retry'}
-            sub="Resend this message using the same row"
-            testID="message-retry"
-            onPress={async () => {
-              const m = selected!;
-              if (retryingId) return;
-              setSelected(null);
-              setRetryingId(m.id);
-              try {
-                const ok = await retryMessage(m.id);
-                if (ok) toast('Retrying…');
-                else info('Could not retry', 'This message is already retrying or is no longer failed.');
-              } catch (e) {
-                info('Could not retry', errorText(e));
-              } finally {
-                setRetryingId(null);
-              }
-            }}
-          />
-        ) : null}
+      <Sheet visible={!!selected} onClose={() => setSelected(null)} title="Message details" testID="message-actions">
+        {selected ? (() => {
+          const st = messageStatusView(selected, nowMs);
+          const diag = parseDeliveryDiag(selected.delivery_diag);
+          const simName = simLabelFor(sims, selected.sub_id) ?? (selected.sub_id >= 0 ? `SIM (sub ${selected.sub_id})` : 'Not available');
+          const deliveredAt = selected.delivery_status === 'delivered' ? formatDateTime(selected.delivery_time ?? diag?.deliveredAt ?? null) : 'Not available';
+          const canRetryHere = selected.isMine && selected.source === 'device' && st.canRetry;
+          return (
+            <View>
+              <View style={[styles.detailCard, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }]} testID="message-detail-card">
+                <DetailRow label="SIM" value={simName} />
+                <DetailRow label={selected.isMine ? 'Sent' : 'Received'} value={formatDateTime(diag?.sentAt ?? selected.date)} />
+                <DetailRow label="Status" value={st.reason ? `${st.label} · ${st.reason}` : st.label} valueColor={st.kind === 'failed' ? colors.danger : undefined} />
+                {selected.isMine ? (
+                  <DetailRow label="Delivered to phone" value={deliveredAt} />
+                ) : null}
+                {selected.isMine && diag ? (
+                  <View style={[styles.diagBox, { borderTopColor: colors.border }]} testID="message-diag-box">
+                    <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>Delivery report details</Text>
+                    <Text style={{ color: colors.textMuted, fontSize: 11, lineHeight: 16 }}>
+                      {`ID: ${diag.messageId ?? selected.device_id ?? selected.id} · SIM sub: ${diag.subId ?? selected.sub_id} · Attempt: ${diag.attempt ?? '—'}\n`}
+                      {`Send result: ${diag.sentResultCode ?? '—'} (error ${diag.sentErrorCode ?? '—'})\n`}
+                      {`Report format: ${diag.reportFormat ?? '—'} · Raw status: ${diag.rawStatus ?? '—'}\n`}
+                      {`Status report: ${diag.isStatusReport == null ? '—' : diag.isStatusReport ? 'yes' : 'no'} · Verified: ${diag.verified == null ? '—' : diag.verified ? 'yes' : 'no'}`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              {canRetryHere ? (
+                sims.length >= 2 ? (
+                  sims.map((s) => (
+                    <SheetRow
+                      key={s.subId}
+                      icon="refresh-outline"
+                      label={retryingId === selected.id ? 'Retrying…' : `Retry with ${s.label || `SIM ${s.slot + 1}`}`}
+                      sub={st.isPending ? 'Pending · resending may deliver twice' : 'Reuses the same message row'}
+                      testID={`message-retry-${s.subId}`}
+                      onPress={() => void runRetry(selected, s.subId)}
+                    />
+                  ))
+                ) : (
+                  <SheetRow
+                    icon="refresh-outline"
+                    label={retryingId === selected.id ? 'Retrying…' : 'Retry'}
+                    sub={st.isPending ? 'Pending · resending may deliver twice' : 'Resend this message using the same row'}
+                    testID="message-retry"
+                    onPress={() => void runRetry(selected, selected.sub_id)}
+                  />
+                )
+              ) : null}
+            </View>
+          );
+        })() : null}
         <SheetRow icon="copy-outline" label="Copy text" testID="message-copy" onPress={() => { const m = selected!; setSelected(null); void copy(m.body, 'Message'); }} />
         {selected?.otp ? (
           <SheetRow icon="keypad-outline" label={`Copy OTP ${selected.otp}`} testID="message-copy-otp" onPress={() => { const m = selected!; setSelected(null); void copy(m.otp!, `OTP ${m.otp}`); }} />
@@ -461,17 +564,35 @@ function Tail({ color, mine }: { color: string; mine: boolean }) {
   );
 }
 
+function DetailRow({ label, value, valueColor }: { label: string; value: string; valueColor?: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.detailRow}>
+      <Text style={{ color: colors.textMuted, fontSize: 13 }}>{label}</Text>
+      <Text style={{ color: valueColor ?? colors.text, fontSize: 13, fontWeight: '600', flexShrink: 1, textAlign: 'right', marginLeft: 12 }}>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
 const Bubble = memo(function Bubble({
   m,
   pos,
+  nowMs,
+  simName,
   highlighted,
+  onPress,
   onLongPress,
   onCopyOtp,
   onOpenTxn,
 }: {
   m: MessageRow;
   pos: Pos;
+  nowMs: number;
+  simName?: string | null;
   highlighted?: boolean;
+  onPress: (m: MessageRow) => void;
   onLongPress: (m: MessageRow) => void;
   onCopyOtp: (otp: string) => void;
   onOpenTxn: (id: string) => void;
@@ -479,18 +600,19 @@ const Bubble = memo(function Bubble({
   const { colors, radii, fonts } = useTheme();
   const { mine, first, last } = pos;
   const otp = splitOtp(m.body, m.otp);
-  const failed = m.box === 'failed';
-  const sending = m.box === 'outbox' || m.box === 'queued';
-  const delivered = mine && !failed && !sending && m.delivery_status === 'delivered';
-  const statusText = mine ? (failed ? 'Not sent' : sending ? 'Sending…' : delivered ? 'Delivered' : 'Sent') : null;
-  const statusIcon = mine ? (failed ? 'alert-circle-outline' : sending ? 'time-outline' : delivered ? 'checkmark-done' : 'checkmark') : null;
+  const st = messageStatusView(m, nowMs);
+  const statusText = st.bubbleText;
+  const statusIcon = st.icon;
+  const failed = st.kind === 'failed';
+  const delivered = st.kind === 'delivered';
   const bg = mine ? colors.bubbleOut : colors.bubbleIn;
   const fg = mine ? colors.onBubbleOut : colors.onBubbleIn;
   const muted = mine ? colors.onBubbleOutMuted : colors.textMuted;
   const hi = mine ? colors.onBubbleOut : colors.primary;
   const r = radii.bubble;
   const small = Math.min(6, r);
-  const timeLabel = `${time12(m.date)}${statusText ? ` · ${statusText}` : ''}`;
+  const metaParts = [simName || null, time12(m.date), statusText].filter(Boolean);
+  const timeLabel = metaParts.join(' · ');
   const statusColor = failed ? readable(colors.danger, bg) : delivered ? fg : muted;
   const auto = !m.txn_acct_edited && (m.txn_match === 'suffix' || m.txn_match === 'only-candidate');
   const corners = mine
@@ -507,11 +629,12 @@ const Bubble = memo(function Bubble({
       ]}
     >
       <Pressable
+        onPress={() => onPress(m)}
         onLongPress={() => onLongPress(m)}
         delayLongPress={300}
-        accessibilityRole="text"
-        accessibilityLabel={`${mine ? `Outgoing, ${statusText ?? 'Sent'}` : 'Received'} at ${time12(m.date)}: ${m.body}`}
-        accessibilityHint={failed ? 'Long press to retry, copy or delete' : 'Long press for copy and delete'}
+        accessibilityRole="button"
+        accessibilityLabel={`${mine ? `Outgoing, ${st.label}${st.reason ? `, ${st.reason}` : ''}` : 'Received'}${simName ? `, via ${simName}` : ''} at ${time12(m.date)}: ${m.body}`}
+        accessibilityHint="Tap for message details, copy, retry or delete"
         testID={`message-${m.id}`}
         style={[
           styles.bubble,
@@ -573,14 +696,16 @@ const Bubble = memo(function Bubble({
           </View>
         ) : null}
         <View style={styles.timeRow} pointerEvents="none">
-          <Text style={[styles.timeText, { color: statusColor }]}>{timeLabel}</Text>
+          <Text style={[styles.timeText, { color: statusColor, flexShrink: 1 }]} numberOfLines={2}>
+            {timeLabel}
+          </Text>
           {statusIcon ? (
             <Ionicons
               name={statusIcon}
               size={13}
               color={statusColor}
               style={{ marginLeft: 3 }}
-              accessibilityLabel={statusText ?? undefined}
+              accessibilityLabel={st.label}
             />
           ) : null}
         </View>
@@ -598,8 +723,11 @@ const styles = StyleSheet.create({
   bubble: { maxWidth: '78%', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8 },
   inShadow: { elevation: 1, shadowOpacity: 0.06, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
   tail: { position: 'absolute', bottom: 0 },
-  timeRow: { alignSelf: 'flex-end', marginTop: 2, flexDirection: 'row', alignItems: 'center' },
-  timeText: { fontSize: 11 },
+  timeRow: { alignSelf: 'flex-end', marginTop: 2, flexDirection: 'row', alignItems: 'center', maxWidth: '100%' },
+  timeText: { fontSize: 11, textAlign: 'right' },
+  detailCard: { marginHorizontal: 16, marginBottom: 8, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10, gap: 6 },
+  detailRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
+  diagBox: { marginTop: 6, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
   bubbleChips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginBottom: 14, gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 10, minHeight: 36 },
   auto: { fontSize: 10, fontWeight: '800', borderWidth: 1, borderRadius: 4, paddingHorizontal: 4, marginLeft: 6, textTransform: 'uppercase' },

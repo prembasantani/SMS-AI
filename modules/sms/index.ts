@@ -52,7 +52,7 @@ interface NativePawketSms {
   getMessages(options: { sinceDate: number; beforeDate: number; limit: number }): Promise<DeviceSms[]>;
   sendSms(address: string, body: string, subId: number): Promise<SentRow | null>;
   listContacts(): Promise<Contact[]>;
-  retrySms(messageId: string): Promise<boolean>;
+  retrySms(messageId: string, subId: number): Promise<boolean>;
   markThreadRead(threadId: string): Promise<void>;
   deleteMessages(ids: string[]): Promise<number>;
   getSims(): Promise<SimInfo[]>;
@@ -120,9 +120,9 @@ const Sms: SmsModule & SmsModuleExtras = {
     return native.sendSms(address, body, Number.isInteger(subId) ? subId : -1);
   },
   listContacts: async () => (native ? native.listContacts() : []),
-  retrySms: async (messageId) => {
+  retrySms: async (messageId, subId = -1) => {
     if (!native) throw new Error('SMS is not available on this platform');
-    return native.retrySms(String(messageId));
+    return native.retrySms(String(messageId), Number.isInteger(subId) ? subId : -1);
   },
 
   markThreadRead: async (threadId) => {

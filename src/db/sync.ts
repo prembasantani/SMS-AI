@@ -76,6 +76,8 @@ interface Incoming {
   box: string;
   subId: number;
   deliveryStatus: string | null;
+  deliveryTime?: number | null;
+  deliveryDiag?: string | null;
 }
 
 interface IngestOptions {
@@ -330,93 +332,159 @@ function toRow(m: Incoming) {
   };
 }
 
-/** Imports one batch. Returns the number of messages that were new. */
+interface ExistingMsgFlags {
+  id: string;
+  read: number;
+  box: string;
+  date: number;
+  sub_id: number;
+  delivery_status: string | null;
+  delivery_time: number | null;
+  delivery_diag: string | null;
+  thread_key: string;
+}
+
+async function fetchExistingByIds(ids: string[]): Promise<Map<string, ExistingMsgFlags>> {
+  const map = new Map<string, ExistingMsgFlags>();
+  for (const part of chunk(ids, 400)) {
+    const ph = part.map(() => '?').join(',');
+    const rows = await db().getAllAsync<ExistingMsgFlags>(
+      `SELECT id, read, box, date, sub_id, delivery_status, delivery_time, delivery_diag, thread_key
+       FROM messages WHERE id IN (${ph})`,
+      ...part,
+    );
+    for (const r of rows) map.set(r.id, r);
+  }
+  return map;
+}
+
+function sameFlags(existing: ExistingMsgFlags, m: Incoming): boolean {
+  const readInt = m.read ? 1 : 0;
+  if (m.source !== 'device') return existing.read === readInt;
+  const nextDeliv = m.deliveryStatus ?? existing.delivery_status;
+  const nextTime = m.deliveryTime ?? existing.delivery_time;
+  const nextDiag = m.deliveryDiag ?? existing.delivery_diag;
+  return (
+    existing.read === readInt &&
+    existing.box === m.box &&
+    existing.date === m.date &&
+    existing.sub_id === m.subId &&
+    (existing.delivery_status ?? '') === (nextDeliv ?? '') &&
+    (existing.delivery_time ?? null) === (nextTime ?? null) &&
+    (existing.delivery_diag ?? '') === (nextDiag ?? '')
+  );
+}
+
+/** Imports one batch. Already-stored messages skip analysis and only update changed flags. Returns new count. */
 async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
   if (batch.length === 0) return 0;
-  // analyse outside the write transaction (pure CPU), yielding every 100 messages
+  const keyed = batch.map((m) => ({ m, ...toRow(m) }));
+  const existing = await fetchExistingByIds(keyed.map((k) => k.id));
+
+  const toUpdate: { m: Incoming; id: string; fp: string; threadKey: string }[] = [];
+  const toInsert: { m: Incoming; id: string; fp: string; threadKey: string }[] = [];
+  for (const k of keyed) {
+    const cur = existing.get(k.id);
+    if (cur) {
+      if (!sameFlags(cur, k.m)) toUpdate.push(k);
+    } else {
+      toInsert.push(k);
+    }
+  }
+
+  // Only analyse genuinely NEW messages (outside the write transaction, yielding every 100).
   const prepared: { m: Incoming; a: Analysis; id: string; fp: string; threadKey: string }[] = [];
-  for (let i = 0; i < batch.length; i++) {
-    const m = batch[i];
-    prepared.push({ m, a: analyseSafe(m, opts.overrides), ...toRow(m) });
+  for (let i = 0; i < toInsert.length; i++) {
+    const k = toInsert[i];
+    prepared.push({ ...k, a: analyseSafe(k.m, opts.overrides) });
     if (i % 100 === 99) await yieldToUi();
   }
+
+  if (toUpdate.length === 0 && prepared.length === 0) return 0;
+
   const newReminders: NewReminder[] = [];
   let changed = false;
   const inserted = await write(async (d) => {
     let count = 0;
-    const insert = await d.prepareAsync(
-      `INSERT OR IGNORE INTO messages (id, fp, source, device_id, device_thread_id, thread_key, address, body, date, read,
-         box, sub_id, bucket, type, sender_name, otp, parsed_by, confidence, delivery_status)
-       VALUES ($id, $fp, $source, $device_id, $device_thread_id, $thread_key, $address, $body, $date, $read,
-         $box, $sub_id, $bucket, $type, $sender_name, $otp, $parsed_by, $confidence, $delivery_status)`,
-    );
     const touched = new Set<string>();
-    try {
-      for (const p of prepared) {
-        const res = await insert.executeAsync({
-          $id: p.id,
-          $fp: p.fp,
-          $source: p.m.source,
-          $device_id: p.m.source === 'device' ? p.m.rawId : null,
-          $device_thread_id: p.m.deviceThreadId,
-          $thread_key: p.threadKey,
-          $address: p.m.address,
-          $body: p.m.body,
-          $date: p.m.date,
-          $read: p.m.read ? 1 : 0,
-          $box: p.m.box,
-          $sub_id: p.m.subId,
-          $bucket: p.a.bucket,
-          $type: p.a.type,
-          $sender_name: p.a.senderName || p.m.address,
-          $otp: p.a.otp,
-          $parsed_by: p.a.parsedBy ?? null,
-          $confidence: p.a.confidence ?? null,
-          $delivery_status: p.m.deliveryStatus,
-        });
-        if (res.changes === 0) {
-          // Already imported: update mutable device fields (read, box, date, delivery_status) in place
-          // so outbox -> sent -> delivered and failed -> retry -> outbox never create duplicate rows.
-          const readInt = p.m.read ? 1 : 0;
-          const deliv = p.m.deliveryStatus;
-          const r =
-            p.m.source === 'device'
-              ? await d.runAsync(
-                  `UPDATE messages SET read = ?, box = ?, date = ?, sub_id = ?, delivery_status = COALESCE(?, delivery_status)
-                   WHERE id = ? AND (read <> ? OR box <> ? OR date <> ? OR sub_id <> ? OR COALESCE(delivery_status, '') <> COALESCE(?, delivery_status, ''))`,
-                  readInt,
-                  p.m.box,
-                  p.m.date,
-                  p.m.subId,
-                  deliv,
-                  p.id,
-                  readInt,
-                  p.m.box,
-                  p.m.date,
-                  p.m.subId,
-                  deliv,
-                )
-              : await d.runAsync('UPDATE messages SET read = ? WHERE fp = ? AND read <> ?', readInt, p.fp, readInt);
-          if (r.changes > 0) touched.add(p.threadKey);
-          continue;
-        }
-        count++;
-        touched.add(p.threadKey);
-        if (p.m.box !== 'inbox' && p.m.source === 'device' && !p.m.rawId.startsWith(LOCAL_PREFIX)) {
-          await d.runAsync(
-            `DELETE FROM messages WHERE thread_key = ? AND device_id LIKE 'local-%' AND body = ? AND ABS(date - ?) < 120000`,
-            p.threadKey,
-            p.m.body,
-            p.m.date,
-          );
-        }
-        if (p.m.box === 'inbox') await deriveTx(d, p.m, p.id, p.fp, p.a, newReminders);
-      }
-    } finally {
-      await insert.finalizeAsync();
+
+    // Update mutable flags only for existing messages whose flags actually changed.
+    for (const u of toUpdate) {
+      const readInt = u.m.read ? 1 : 0;
+      const r =
+        u.m.source === 'device'
+          ? await d.runAsync(
+              `UPDATE messages
+               SET read = ?, box = ?, date = ?, sub_id = ?,
+                   delivery_status = COALESCE(?, delivery_status),
+                   delivery_time = COALESCE(?, delivery_time),
+                   delivery_diag = COALESCE(?, delivery_diag)
+               WHERE id = ?`,
+              readInt,
+              u.m.box,
+              u.m.date,
+              u.m.subId,
+              u.m.deliveryStatus,
+              u.m.deliveryTime ?? null,
+              u.m.deliveryDiag ?? null,
+              u.id,
+            )
+          : await d.runAsync('UPDATE messages SET read = ? WHERE fp = ? AND read <> ?', readInt, u.fp, readInt);
+      if (r.changes > 0) touched.add(u.threadKey);
     }
+
+    if (prepared.length > 0) {
+      const insert = await d.prepareAsync(
+        `INSERT OR IGNORE INTO messages (id, fp, source, device_id, device_thread_id, thread_key, address, body, date, read,
+           box, sub_id, bucket, type, sender_name, otp, parsed_by, confidence, delivery_status, delivery_time, delivery_diag)
+         VALUES ($id, $fp, $source, $device_id, $device_thread_id, $thread_key, $address, $body, $date, $read,
+           $box, $sub_id, $bucket, $type, $sender_name, $otp, $parsed_by, $confidence, $delivery_status, $delivery_time, $delivery_diag)`,
+      );
+      try {
+        for (const p of prepared) {
+          const res = await insert.executeAsync({
+            $id: p.id,
+            $fp: p.fp,
+            $source: p.m.source,
+            $device_id: p.m.source === 'device' ? p.m.rawId : null,
+            $device_thread_id: p.m.deviceThreadId,
+            $thread_key: p.threadKey,
+            $address: p.m.address,
+            $body: p.m.body,
+            $date: p.m.date,
+            $read: p.m.read ? 1 : 0,
+            $box: p.m.box,
+            $sub_id: p.m.subId,
+            $bucket: p.a.bucket,
+            $type: p.a.type,
+            $sender_name: p.a.senderName || p.m.address,
+            $otp: p.a.otp,
+            $parsed_by: p.a.parsedBy ?? null,
+            $confidence: p.a.confidence ?? null,
+            $delivery_status: p.m.deliveryStatus,
+            $delivery_time: p.m.deliveryTime ?? null,
+            $delivery_diag: p.m.deliveryDiag ?? null,
+          });
+          if (res.changes === 0) continue;
+          count++;
+          touched.add(p.threadKey);
+          if (p.m.box !== 'inbox' && p.m.source === 'device' && !p.m.rawId.startsWith(LOCAL_PREFIX)) {
+            await d.runAsync(
+              `DELETE FROM messages WHERE thread_key = ? AND device_id LIKE 'local-%' AND body = ? AND ABS(date - ?) < 120000`,
+              p.threadKey,
+              p.m.body,
+              p.m.date,
+            );
+          }
+          if (p.m.box === 'inbox') await deriveTx(d, p.m, p.id, p.fp, p.a, newReminders);
+        }
+      } finally {
+        await insert.finalizeAsync();
+      }
+    }
+
     changed = touched.size > 0;
-    await refreshThreadsTx([...touched]);
+    if (touched.size > 0) await refreshThreadsTx([...touched]);
     if (count > 0) await resolveAccountsTx(d);
     return count;
   });
@@ -459,6 +527,8 @@ function fromDevice(s: DeviceSms): Incoming | null {
     box: s.type,
     subId: s.subId ?? -1,
     deliveryStatus: s.deliveryStatus ?? null,
+    deliveryTime: s.deliveryTime ?? null,
+    deliveryDiag: s.deliveryDiag ?? null,
   };
 }
 
@@ -529,13 +599,14 @@ async function deviceSyncOnce(): Promise<void> {
 const RECONCILE = 300;
 
 /**
- * Incremental import only sees new messages. Read flags and deletions made elsewhere (the OTP
- * notification's Delete, another SMS app) are picked up by comparing the newest few hundred messages.
+ * Reconciles a recent device snapshot: compares IDs and mutable flags only, never re-analyses stored
+ * messages, analyses only genuinely new rows, and removes local rows deleted elsewhere.
  */
-async function reconcileRecent(overrides: CategoryOverrides): Promise<void> {
-  const batch = await native.getMessages({ sinceDate: 0, beforeDate: 0, limit: RECONCILE });
-  await ingest(batch.map(fromDevice).filter((x): x is Incoming => !!x), { overrides, autoNotify: false });
-  if (batch.length === 0) return;
+export async function reconcileDeviceBatch(batch: DeviceSms[], overrides?: CategoryOverrides): Promise<{ inserted: number; deleted: number }> {
+  const incoming = batch.map(fromDevice).filter((x): x is Incoming => !!x);
+  const ov = overrides ?? (await listOverrides());
+  const inserted = await ingest(incoming, { overrides: ov, autoNotify: false });
+  if (batch.length === 0) return { inserted, deleted: 0 };
   const oldest = batch.reduce((mn, s) => Math.min(mn, s.date), Infinity);
   const present = new Set(batch.map((s) => s.id));
   const local = await db().getAllAsync<{ id: string; device_id: string; thread_key: string }>(
@@ -543,9 +614,20 @@ async function reconcileRecent(overrides: CategoryOverrides): Promise<void> {
     oldest,
   );
   const gone = local.filter((r) => !present.has(r.device_id));
-  if (gone.length === 0) return;
-  await write((d) => deleteLocalTx(d, gone));
-  emit('messages', 'money', 'reminders', 'budgets');
+  if (gone.length > 0) {
+    await write((d) => deleteLocalTx(d, gone));
+    emit('messages', 'money', 'reminders', 'budgets');
+  }
+  return { inserted, deleted: gone.length };
+}
+
+/**
+ * Incremental import only sees new messages. Read flags and deletions made elsewhere (the OTP
+ * notification's Delete, another SMS app) are picked up by comparing ids and flags of the newest few hundred.
+ */
+async function reconcileRecent(overrides: CategoryOverrides): Promise<void> {
+  const batch = await native.getMessages({ sinceDate: 0, beforeDate: 0, limit: RECONCILE });
+  await reconcileDeviceBatch(batch, overrides);
 }
 
 const lookedUp = new Set<string>();
@@ -596,7 +678,12 @@ export function syncNow(): Promise<void> {
   }
   running = (async () => {
     try {
-      // a failed data upgrade must never stop new messages from arriving
+      // Deliver new messages first so incoming/sent SMS never wait behind a parser upgrade.
+      do {
+        again = false;
+        await deviceSyncOnce();
+      } while (again);
+      // Re-analyse stored messages strictly once after a parser update (no-op on normal syncs).
       let upgradeError: string | null = null;
       try {
         await upgradeParserIfNeeded();
@@ -604,10 +691,6 @@ export function syncNow(): Promise<void> {
         console.warn('[pawket] upgrade failed', e);
         upgradeError = e instanceof Error ? e.message : String(e);
       }
-      do {
-        again = false;
-        await deviceSyncOnce();
-      } while (again);
       setState({ phase: 'idle', error: upgradeError, lastSyncAt: Date.now() });
     } catch (e) {
       console.warn('[pawket] sync failed', e);

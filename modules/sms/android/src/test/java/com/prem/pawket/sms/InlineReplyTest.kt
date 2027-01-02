@@ -29,11 +29,20 @@ class InlineReplyTest {
   }
 
   @Test
-  fun chooseSubIdPrefersThreadThenIncomingThenDefault() {
-    assertEquals(2, InlineReply.chooseSubId(threadLastSubId = 2, incomingSubId = 1, defaultSmsSubId = 0))
-    assertEquals(1, InlineReply.chooseSubId(threadLastSubId = -1, incomingSubId = 1, defaultSmsSubId = 0))
-    assertEquals(0, InlineReply.chooseSubId(threadLastSubId = -1, incomingSubId = -1, defaultSmsSubId = 0))
-    assertEquals(-1, InlineReply.chooseSubId(threadLastSubId = -1, incomingSubId = -1, defaultSmsSubId = -1))
+  fun chooseSubIdPrefersDefaultSmsThenDefaultDataThenActive() {
+    // Phone default SMS SIM wins when valid and active
+    assertEquals(1, InlineReply.chooseSubId(defaultSmsSubId = 1, defaultDataSubId = 2, activeSubIds = listOf(1, 2)))
+    assertEquals(2, InlineReply.chooseSubId(defaultSmsSubId = 2, defaultDataSubId = 1, activeSubIds = listOf(1, 2)))
+    // "Ask every time" (invalid default SMS) falls back to mobile data SIM
+    assertEquals(2, InlineReply.chooseSubId(defaultSmsSubId = -1, defaultDataSubId = 2, activeSubIds = listOf(1, 2)))
+    // Stale/inactive default SMS SIM falls back to active mobile data SIM
+    assertEquals(2, InlineReply.chooseSubId(defaultSmsSubId = 9, defaultDataSubId = 2, activeSubIds = listOf(1, 2)))
+    // Both invalid/inactive falls back to first active SIM
+    assertEquals(1, InlineReply.chooseSubId(defaultSmsSubId = -1, defaultDataSubId = -1, activeSubIds = listOf(1, 2)))
+    // Without active list, honor valid defaults directly
+    assertEquals(3, InlineReply.chooseSubId(defaultSmsSubId = 3, defaultDataSubId = 4))
+    assertEquals(4, InlineReply.chooseSubId(defaultSmsSubId = -1, defaultDataSubId = 4))
+    assertEquals(-1, InlineReply.chooseSubId(defaultSmsSubId = -1, defaultDataSubId = -1))
   }
 
   @Test

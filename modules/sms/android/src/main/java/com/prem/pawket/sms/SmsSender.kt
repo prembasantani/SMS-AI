@@ -15,6 +15,7 @@ import android.telephony.SubscriptionManager
 import android.util.Log
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONObject
 
 object SmsSender {
   private const val TAG = "PawketSms"
@@ -25,9 +26,11 @@ object SmsSender {
   const val EXTRA_PARTS = "parts"
   const val EXTRA_ADDRESS = "address"
   const val EXTRA_ATTEMPT = "attempt"
+  const val EXTRA_SUB_ID = "subId"
 
   private const val PREFS_DELIVERY = "pawket_delivery_parts"
   private const val PREFS_SENT = "pawket_sent_parts"
+  private const val PREFS_DIAG = "pawket_delivery_diag"
   private val inFlightRetries: MutableSet<Long> = Collections.synchronizedSet(HashSet())
   private val attemptSeq = AtomicLong(System.currentTimeMillis() * 1000L)
 
@@ -47,10 +50,20 @@ object SmsSender {
   private fun prefs(context: Context, name: String) =
     context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
-  internal fun initAttempt(context: Context, msgId: Long, attempt: Long, totalParts: Int) {
+  internal fun initAttempt(context: Context, msgId: Long, attempt: Long, totalParts: Int, subId: Int) {
     val encoded = DeliveryStatus.encode(attempt, totalParts, emptyMap())
     prefs(context, PREFS_DELIVERY).edit().putString("msg_$msgId", encoded).apply()
     prefs(context, PREFS_SENT).edit().putString("msg_$msgId", encoded).apply()
+    val diag = DeliveryStatus.formatDiagJson(
+      mapOf(
+        "messageId" to msgId,
+        "subId" to subId,
+        "attempt" to attempt,
+        "totalParts" to totalParts,
+        "startedAt" to System.currentTimeMillis(),
+      ),
+    )
+    prefs(context, PREFS_DIAG).edit().putString("msg_$msgId", diag).apply()
   }
 
   internal fun clearAttempt(context: Context, msgId: Long) {
@@ -58,20 +71,55 @@ object SmsSender {
     prefs(context, PREFS_SENT).edit().remove("msg_$msgId").apply()
   }
 
+  internal fun updateDiag(context: Context, msgId: Long, patch: Map<String, Any?>) {
+    if (msgId <= 0L) return
+    synchronized(this) {
+      val sp = prefs(context, PREFS_DIAG)
+      val base = LinkedHashMap<String, Any?>()
+      sp.getString("msg_$msgId", null)?.let { raw ->
+        try {
+          val obj = JSONObject(raw)
+          val keys = obj.keys()
+          while (keys.hasNext()) {
+            val k = keys.next()
+            base[k] = obj.opt(k)
+          }
+        } catch (_: Exception) { /* reset malformed JSON */ }
+      }
+      base["messageId"] = msgId
+      for ((k, v) in patch) {
+        if (v != null) base[k] = v
+      }
+      sp.edit().putString("msg_$msgId", DeliveryStatus.formatDiagJson(base)).apply()
+    }
+  }
+
+  fun getDeliveryDiag(context: Context, msgId: Long): String? =
+    if (msgId <= 0L) null else prefs(context, PREFS_DIAG).getString("msg_$msgId", null)
+
+  fun getDeliveryTime(context: Context, msgId: Long): Long? {
+    val raw = getDeliveryDiag(context, msgId) ?: return null
+    return try {
+      val obj = JSONObject(raw)
+      if (obj.has("deliveredAt") && !obj.isNull("deliveredAt")) obj.optLong("deliveredAt").takeIf { it > 0L } else null
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   internal fun currentAttempt(context: Context, name: String, msgId: Long): DeliveryStatus.Decoded? =
     DeliveryStatus.decode(prefs(context, name).getString("msg_$msgId", null))
 
   internal fun recordSentPart(context: Context, msgId: Long, attempt: Long, part: Int, totalParts: Int, status: Int): Int? {
     synchronized(this) {
-      val cur = currentAttempt(context, PREFS_SENT, msgId)
-      if (cur != null && !DeliveryStatus.isCurrentAttempt(cur.attempt, attempt)) return null
-      val decoded = cur ?: DeliveryStatus.Decoded(attempt, totalParts, LinkedHashMap())
-      decoded.parts[part] = status
-      val agg = DeliveryStatus.aggregate(decoded.totalParts, decoded.parts)
+      val cur = currentAttempt(context, PREFS_SENT, msgId) ?: return null
+      if (!DeliveryStatus.isCurrentAttempt(cur.attempt, attempt)) return null
+      cur.parts[part] = status
+      val agg = DeliveryStatus.aggregate(cur.totalParts, cur.parts)
       if (agg == DeliveryStatus.STATUS_COMPLETE || agg == DeliveryStatus.STATUS_FAILED) {
         prefs(context, PREFS_SENT).edit().remove("msg_$msgId").apply()
       } else {
-        prefs(context, PREFS_SENT).edit().putString("msg_$msgId", DeliveryStatus.encode(decoded.attempt, decoded.totalParts, decoded.parts)).apply()
+        prefs(context, PREFS_SENT).edit().putString("msg_$msgId", DeliveryStatus.encode(cur.attempt, cur.totalParts, cur.parts)).apply()
       }
       return agg
     }
@@ -79,15 +127,14 @@ object SmsSender {
 
   internal fun recordDeliveryPart(context: Context, msgId: Long, attempt: Long, part: Int, totalParts: Int, status: Int): Int? {
     synchronized(this) {
-      val cur = currentAttempt(context, PREFS_DELIVERY, msgId)
-      if (cur != null && !DeliveryStatus.isCurrentAttempt(cur.attempt, attempt)) return null
-      val decoded = cur ?: DeliveryStatus.Decoded(attempt, totalParts, LinkedHashMap())
-      decoded.parts[part] = status
-      val agg = DeliveryStatus.aggregate(decoded.totalParts, decoded.parts)
+      val cur = currentAttempt(context, PREFS_DELIVERY, msgId) ?: return null
+      if (!DeliveryStatus.isCurrentAttempt(cur.attempt, attempt)) return null
+      cur.parts[part] = status
+      val agg = DeliveryStatus.aggregate(cur.totalParts, cur.parts)
       if (agg == DeliveryStatus.STATUS_COMPLETE || agg == DeliveryStatus.STATUS_FAILED) {
         prefs(context, PREFS_DELIVERY).edit().remove("msg_$msgId").apply()
       } else {
-        prefs(context, PREFS_DELIVERY).edit().putString("msg_$msgId", DeliveryStatus.encode(decoded.attempt, decoded.totalParts, decoded.parts)).apply()
+        prefs(context, PREFS_DELIVERY).edit().putString("msg_$msgId", DeliveryStatus.encode(cur.attempt, cur.totalParts, cur.parts)).apply()
       }
       return agg
     }
@@ -98,7 +145,7 @@ object SmsSender {
     val parts = mgr.divideMessage(body)
     val msgId = uri?.let { try { ContentUris.parseId(it) } catch (_: Exception) { -1L } } ?: -1L
     val key = if (msgId > 0L) msgId.toString() else "n$attempt"
-    if (msgId > 0L) initAttempt(app, msgId, attempt, parts.size)
+    if (msgId > 0L) initAttempt(app, msgId, attempt, parts.size, subId)
 
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
       (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
@@ -113,6 +160,7 @@ object SmsSender {
         putExtra(EXTRA_PARTS, parts.size)
         putExtra(EXTRA_ADDRESS, to)
         putExtra(EXTRA_ATTEMPT, attempt)
+        putExtra(EXTRA_SUB_ID, subId)
       }
       sent += PendingIntent.getBroadcast(app, "s:$key:$attempt:$i".hashCode(), sentIntent, flags)
 
@@ -123,6 +171,7 @@ object SmsSender {
         putExtra(EXTRA_PART, i)
         putExtra(EXTRA_PARTS, parts.size)
         putExtra(EXTRA_ATTEMPT, attempt)
+        putExtra(EXTRA_SUB_ID, subId)
       }
       delivered += PendingIntent.getBroadcast(app, "d:$key:$attempt:$i".hashCode(), deliveredIntent, flags)
     }
@@ -134,11 +183,28 @@ object SmsSender {
       }
     } catch (e: Exception) {
       Log.e(TAG, "send failed", e)
-      if (msgId > 0L) clearAttempt(app, msgId)
+      val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+      if (msgId > 0L) {
+        clearAttempt(app, msgId)
+        updateDiag(
+          app,
+          msgId,
+          mapOf(
+            "subId" to subId,
+            "attempt" to attempt,
+            "sentResultCode" to -999,
+            "sentReason" to reason,
+            "sentAt" to System.currentTimeMillis(),
+          ),
+        )
+      }
       uri?.let {
         SmsStore.setType(app, it, SmsStore.TYPE_FAILED)
         SmsStore.setStatus(app, it, DeliveryStatus.STATUS_FAILED)
       }
+      Notifier.ensureChannels(app)
+      val threadId = uri?.let { SmsStore.byUri(app, it)?.threadId }
+      Notifier.showSendFailed(app, to, threadId, reason)
       Bridge.emit(Bridge.EVENT_CHANGED)
       throw e
     }
@@ -159,7 +225,7 @@ object SmsSender {
 
   /**
    * Queues an SMS with both sent and delivery PendingIntents. While default app we store it
-   * ourselves: OUTBOX now (STATUS_PENDING), then SENT/FAILED and DELIVERED from callbacks.
+   * ourselves: OUTBOX now (STATUS_PENDING), then SENT/FAILED and DELIVERED from verified reports.
    */
   fun sendDetailed(context: Context, address: String, body: String, subId: Int): SendResult {
     val to = dialable(address)
@@ -178,10 +244,10 @@ object SmsSender {
     sendDetailed(context, address, body, subId).uri
 
   /**
-   * Safely retries a FAILED system SMS row by reusing the same row (no duplicates, no ledger changes).
-   * Guards against double taps, concurrent retries, and non-FAILED rows.
+   * Safely retries a FAILED or pending (OUTBOX/QUEUED) SMS row by reusing the same row (no
+   * duplicates, no ledger changes). Allows picking either SIM via [subIdOverride].
    */
-  fun retry(context: Context, messageId: Long): Boolean {
+  fun retry(context: Context, messageId: Long, subIdOverride: Int = -1): Boolean {
     val app = context.applicationContext
     if (!SmsStore.isDefault(app)) throw IllegalStateException("Pawket must be the default SMS app to retry (${SmsStore.defaultStatus(app)})")
     if (messageId <= 0L) return false
@@ -189,11 +255,14 @@ object SmsSender {
     try {
       val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, messageId)
       val row = SmsStore.byUri(app, uri) ?: return false
-      if (row.type != SmsStore.TYPE_FAILED) return false
-      if (SmsStore.resetForRetry(app, uri, row.subId) <= 0) return false
+      if (!DeliveryStatus.canRetry(row.type, SmsStore.TYPE_FAILED, SmsStore.TYPE_OUTBOX, SmsStore.TYPE_QUEUED, messageId, emptySet())) {
+        return false
+      }
+      val targetSub = if (subIdOverride >= 0) subIdOverride else row.subId
+      if (SmsStore.resetForRetry(app, uri, targetSub) <= 0) return false
       clearAttempt(app, messageId)
       Bridge.emit(Bridge.EVENT_CHANGED)
-      dispatch(app, row.address, row.body, row.subId, uri, nextAttempt())
+      dispatch(app, row.address, row.body, targetSub, uri, nextAttempt())
       Bridge.emit(Bridge.EVENT_CHANGED)
       return true
     } finally {
@@ -210,13 +279,29 @@ class SmsSentReceiver : BroadcastReceiver() {
     val part = intent.getIntExtra(SmsSender.EXTRA_PART, 0)
     val parts = intent.getIntExtra(SmsSender.EXTRA_PARTS, 1)
     val attempt = intent.getLongExtra(SmsSender.EXTRA_ATTEMPT, 0L)
+    val subId = intent.getIntExtra(SmsSender.EXTRA_SUB_ID, -1)
     val address = intent.getStringExtra(SmsSender.EXTRA_ADDRESS).orEmpty()
+    val errorCode = intent.getIntExtra("errorCode", resultCode)
     val ok = resultCode == Activity.RESULT_OK
+    val reason = DeliveryStatus.sentErrorReason(resultCode, errorCode)
     val app = context.applicationContext
 
     if (ok) {
       if (uri != null && msgId > 0L) {
         val agg = SmsSender.recordSentPart(app, msgId, attempt, part, parts, DeliveryStatus.STATUS_COMPLETE)
+        if (agg == null) return // stale or unknown retry attempt
+        SmsSender.updateDiag(
+          app,
+          msgId,
+          mapOf(
+            "subId" to subId,
+            "attempt" to attempt,
+            "sentResultCode" to resultCode,
+            "sentErrorCode" to errorCode,
+            "sentReason" to reason,
+            "sentAt" to System.currentTimeMillis(),
+          ),
+        )
         if (agg == DeliveryStatus.STATUS_COMPLETE) {
           SmsStore.setType(app, uri, SmsStore.TYPE_SENT, onlyIfType = SmsStore.TYPE_OUTBOX)
           Bridge.emit(Bridge.EVENT_CHANGED)
@@ -225,12 +310,23 @@ class SmsSentReceiver : BroadcastReceiver() {
       return
     }
 
-    val errorCode = intent.getIntExtra("errorCode", resultCode)
-    Log.w("PawketSms", "part $part/$parts failed: result=$resultCode error=$errorCode")
+    Log.w("PawketSms", "part $part/$parts failed: result=$resultCode error=$errorCode ($reason)")
     if (msgId > 0L) {
       val agg = SmsSender.recordSentPart(app, msgId, attempt, part, parts, DeliveryStatus.STATUS_FAILED)
-      if (agg == null) return // stale retry attempt
+      if (agg == null) return // stale or unknown retry attempt
       SmsSender.clearAttempt(app, msgId)
+      SmsSender.updateDiag(
+        app,
+        msgId,
+        mapOf(
+          "subId" to subId,
+          "attempt" to attempt,
+          "sentResultCode" to resultCode,
+          "sentErrorCode" to errorCode,
+          "sentReason" to reason,
+          "sentAt" to System.currentTimeMillis(),
+        ),
+      )
     }
     val firstFailure = if (uri != null) {
       SmsStore.setStatus(app, uri, DeliveryStatus.STATUS_FAILED)
@@ -241,7 +337,7 @@ class SmsSentReceiver : BroadcastReceiver() {
     if (firstFailure) {
       val threadId = uri?.let { SmsStore.byUri(app, it)?.threadId }
       Notifier.ensureChannels(app)
-      Notifier.showSendFailed(app, address, threadId)
+      Notifier.showSendFailed(app, address, threadId, reason)
     }
     Bridge.emit(Bridge.EVENT_CHANGED)
   }
@@ -257,11 +353,15 @@ class SmsDeliveredReceiver : BroadcastReceiver() {
     val part = intent.getIntExtra(SmsSender.EXTRA_PART, 0)
     val parts = intent.getIntExtra(SmsSender.EXTRA_PARTS, 1)
     val attempt = intent.getLongExtra(SmsSender.EXTRA_ATTEMPT, 0L)
+    val subId = intent.getIntExtra(SmsSender.EXTRA_SUB_ID, -1)
     val app = context.applicationContext
 
     val pdu = intent.getByteArrayExtra("pdu")
+    val pduPresent = pdu != null && pdu.isNotEmpty()
     val format = intent.getStringExtra("format")
-    val tpStatus: Int? = if (pdu != null) {
+    var isStatusReport = false
+    var tpStatus: Int? = null
+    if (pduPresent) {
       try {
         val msg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !format.isNullOrEmpty()) {
           SmsMessage.createFromPdu(pdu, format)
@@ -269,21 +369,47 @@ class SmsDeliveredReceiver : BroadcastReceiver() {
           @Suppress("DEPRECATION")
           SmsMessage.createFromPdu(pdu)
         }
-        msg?.status
+        isStatusReport = msg?.isStatusReportMessage == true
+        tpStatus = msg?.status
       } catch (e: Exception) {
         Log.w("PawketSms", "could not parse delivery PDU", e)
-        null
       }
-    } else null
-
-    val mapped = when {
-      tpStatus != null -> DeliveryStatus.fromTpStatus(tpStatus)
-      resultCode == Activity.RESULT_OK -> DeliveryStatus.STATUS_NONE // report missing PDU; keep unknown instead of inventing Delivered
-      else -> DeliveryStatus.STATUS_NONE
     }
-    if (mapped == DeliveryStatus.STATUS_NONE) return
+
+    val verified = DeliveryStatus.isVerifiedDelivery(pduPresent, isStatusReport, format, tpStatus)
+    val mapped = DeliveryStatus.deliveryStatusFromReport(pduPresent, isStatusReport, format, tpStatus)
+    val now = System.currentTimeMillis()
+
+    // Ignore stale callbacks from an earlier attempt before touching diagnostics or status.
+    val expected = SmsSender.currentAttempt(app, "pawket_delivery_parts", msgId)
+    if (expected == null || !DeliveryStatus.isCurrentAttempt(expected.attempt, attempt)) return
+
+    // Always record raw callback evidence for message details (even when unverified).
+    SmsSender.updateDiag(
+      app,
+      msgId,
+      mapOf(
+        "subId" to subId,
+        "attempt" to attempt,
+        "deliveryResultCode" to resultCode,
+        "reportFormat" to (format ?: "unknown"),
+        "rawStatus" to (tpStatus ?: -1),
+        "isStatusReport" to isStatusReport,
+        "pduPresent" to pduPresent,
+        "verified" to verified,
+        "deliveryCallbackAt" to now,
+      ),
+    )
+
+    if (mapped == DeliveryStatus.STATUS_NONE) {
+      Bridge.emit(Bridge.EVENT_CHANGED)
+      return
+    }
 
     val agg = SmsSender.recordDeliveryPart(app, msgId, attempt, part, parts, mapped) ?: return
+    if (agg == DeliveryStatus.STATUS_COMPLETE) {
+      SmsSender.updateDiag(app, msgId, mapOf("deliveredAt" to now))
+    }
     if (agg != DeliveryStatus.STATUS_NONE) {
       SmsStore.setStatus(app, uri, agg)
       Bridge.emit(Bridge.EVENT_CHANGED)
