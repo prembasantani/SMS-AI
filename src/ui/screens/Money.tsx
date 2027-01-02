@@ -4,7 +4,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { isDebitCardKey } from '../../core/accounts';
 import { useLive } from '../../db/events';
-import { CASH_ACCOUNT_KEY, computePortfolioSummary, computeSectionTotals, monthRange, spendByAccount } from '../../db/ledger';
+import { CASH_ACCOUNT_KEY, computePortfolioSummary, computeSectionTotals, hasAccountActivity, monthRange, spendByAccount } from '../../db/ledger';
 import { latestTxnAt, ledgerBetween, listAccounts } from '../../db/repo';
 import { AccountCard } from '../AccountCard';
 import { ClubAccountsSheet, LinkSheet } from '../AccountSheets';
@@ -82,7 +82,8 @@ export function MoneyScreen() {
   const perAccount = useMemo(() => spendByAccount(ledger ?? [], range), [ledger, range.start]); // eslint-disable-line react-hooks/exhaustive-deps
   const cashSpent = perAccount.get(CASH_ACCOUNT_KEY) ?? 0;
 
-  const all = accounts ?? [];
+  const rawAll = accounts ?? [];
+  const all = rawAll.filter((a) => a.linkedTo || hasAccountActivity(a, rawAll, balances?.get(a.key)));
   const banks = all.filter((a) => a.kind === 'bank' && !isDebitCardKey(a.key));
   const bankKeys = new Set(banks.map((b) => b.key));
   const debitCards = all.filter((a) => isDebitCardKey(a.key));

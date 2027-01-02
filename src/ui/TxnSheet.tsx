@@ -4,7 +4,7 @@ import { ActivityIndicator, StyleSheet, Switch, Text, View } from 'react-native'
 
 import { CATEGORIES } from '../core';
 import { useLive } from '../db/events';
-import { CASH_ACCOUNT_KEY } from '../db/ledger';
+import { filterPickerAccounts } from '../db/ledger';
 import { deleteCash, getTxn, listAccounts, saveTxnEdits } from '../db/repo';
 import { Button, categoryOf, Chip, Ionicons, SectionTitle, Sheet, type IconName } from './components';
 import { confirm, errorText, info, toast } from './dialogs';
@@ -147,19 +147,17 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
                 <Text style={{ color: colors.textMuted }}>No accounts found yet. Accounts appear from bank, card and wallet messages.</Text>
               ) : (
                 <View style={styles.wrap}>
-                  {sameSource
-                    .filter((a) => a.key !== CASH_ACCOUNT_KEY)
-                    .map((a) => (
-                      <Chip
-                        key={a.key}
-                        label={debitCardTitle(a) ?? accountName(a)}
-                        icon={a.kind === 'credit_card' ? 'card-outline' : a.kind === 'wallet' ? 'wallet-outline' : a.kind === 'loan' ? 'document-text-outline' : 'business-outline'}
-                        neutral
-                        selected={a.key === currentAcct}
-                        testID={`txn-account-${a.key}`}
-                        onPress={() => setDraftAcct(a.key)}
-                      />
-                    ))}
+                  {filterPickerAccounts(sameSource, currentAcct).map((a) => (
+                    <Chip
+                      key={a.key}
+                      label={debitCardTitle(a) ?? accountName(a)}
+                      icon={a.kind === 'credit_card' ? 'card-outline' : a.kind === 'wallet' ? 'wallet-outline' : a.kind === 'loan' ? 'document-text-outline' : 'business-outline'}
+                      neutral
+                      selected={a.key === currentAcct}
+                      testID={`txn-account-${a.key}`}
+                      onPress={() => setDraftAcct(a.key)}
+                    />
+                  ))}
                 </View>
               )}
               <View style={styles.switchRow}>

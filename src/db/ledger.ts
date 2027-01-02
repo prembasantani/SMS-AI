@@ -826,3 +826,64 @@ export function buildAccountTimeline<
   });
   return out;
 }
+
+// ---------- Account picker & ghost-ledger filtering ----------
+
+export interface FilterableAccount {
+  key: string;
+  txn_count: number;
+  linkedTo?: string | null;
+  linkedCards?: string[];
+  balance_paise?: number | null;
+  avail_limit_paise?: number | null;
+}
+
+export interface FilterableBalance {
+  balancePaise?: number | null;
+  availableLimitPaise?: number | null;
+  outstandingPaise?: number | null;
+  statementDuePaise?: number | null;
+  source?: 'bank' | 'user' | 'txns' | null;
+}
+
+/**
+ * Returns true if an account represents real activity or a known balance/limit/due,
+ * filtering out pure 0-transaction ghost shells created from reminder-only SMS or emptied accounts.
+ */
+export function hasAccountActivity<A extends FilterableAccount>(
+  a: A,
+  allAccounts: A[],
+  balance?: FilterableBalance | null,
+): boolean {
+  if ((a.txn_count ?? 0) > 0) return true;
+  if (a.linkedCards && a.linkedCards.length > 0) {
+    const childHasTxn = a.linkedCards.some((ck) => (allAccounts.find((x) => x.key === ck)?.txn_count ?? 0) > 0);
+    if (childHasTxn) return true;
+  }
+  if (balance?.balancePaise != null || balance?.availableLimitPaise != null || balance?.outstandingPaise != null) return true;
+  if (balance?.statementDuePaise != null && balance.statementDuePaise > 0) return true;
+  if (balance?.source === 'user' || balance?.source === 'bank') return true;
+  if (a.balance_paise != null || a.avail_limit_paise != null) return true;
+  return false;
+}
+
+/**
+ * Accounts shown in the TxnSheet picker:
+ * - Only top-level accounts (parent clubbed + non-clubbed accounts). Linked debit cards are folded into
+ *   their parent bank account and hidden here so users don't see e.g. both Kotak Bank and Kotak Debit Card.
+ * - Excludes Cash and pure 0-transaction ghost shells (unless currently selected on the transaction).
+ */
+export function filterPickerAccounts<A extends FilterableAccount>(
+  accounts: A[],
+  currentAcctKey?: string | null,
+): A[] {
+  const topKeys = new Set(accounts.filter((a) => !a.linkedTo).map((a) => a.key));
+  return accounts.filter((a) => {
+    if (a.key === CASH_ACCOUNT_KEY) return false;
+    if (currentAcctKey && a.key === currentAcctKey) return true;
+    // Hide debit cards linked to a visible parent bank account.
+    if (a.linkedTo && topKeys.has(a.linkedTo)) return false;
+    // Hide pure 0-transaction empty shells with no balance/limit.
+    return hasAccountActivity(a, accounts, null);
+  });
+}
