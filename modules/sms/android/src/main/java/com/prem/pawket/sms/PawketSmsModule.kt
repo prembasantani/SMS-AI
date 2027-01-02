@@ -239,9 +239,8 @@ class PawketSmsModule : Module() {
     AsyncFunction("listContacts") {
       val out = ArrayList<Map<String, String>>()
       if (granted(Manifest.permission.READ_CONTACTS)) {
-        val phone = android.provider.ContactsContract.CommonDataKinds.Phone
         context.contentResolver.query(
-          phone.CONTENT_URI, arrayOf(phone.DISPLAY_NAME, phone.NUMBER), null, null, "${phone.DISPLAY_NAME} COLLATE LOCALIZED ASC"
+          android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI, arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, "${android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} COLLATE LOCALIZED ASC"
         )?.use { c ->
           while (c.moveToNext()) {
             val name = c.getString(0) ?: continue
