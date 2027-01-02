@@ -11,6 +11,7 @@ import { useSpringValue } from './motion';
 import type { RootStackParamList, TabParamList } from './navTypes';
 import { AnalyticsScreen } from './screens/Analytics';
 import { BlockedScreen } from './screens/Blocked';
+import { FolderScreen } from './screens/Folder';
 import { BudgetsScreen } from './screens/Budgets';
 import { CashScreen } from './screens/Cash';
 import { ComposeScreen } from './screens/Compose';
@@ -151,6 +152,7 @@ export function RootNavigator() {
       <Stack.Screen name="NeedsReview" component={NeedsReviewScreen} options={{ title: 'Unassigned' }} />
       <Stack.Screen name="Cash" component={CashScreen} options={{ title: 'Cash entry', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />
       <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+      <Stack.Screen name="Folder" component={FolderScreen} options={({ route }) => ({ title: route.params.folder === 'archived' ? 'Archived' : 'Deleted' })} />
       <Stack.Screen name="Blocked" component={BlockedScreen} options={{ title: 'Blocked senders' }} />
     </Stack.Navigator>
   );

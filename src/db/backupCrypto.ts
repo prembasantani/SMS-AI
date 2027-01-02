@@ -6,8 +6,8 @@
 import { gcm } from '@noble/ciphers/aes.js';
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 
-export const BACKUP_FORMAT = 'khata-backup';
-const AAD_TEXT = 'khata-backup:v1';
+export const BACKUP_FORMAT = 'pawket-backup';
+const AAD_TEXT = 'pawket-backup:v1';
 
 export interface BackupEnvelope {
   format: typeof BACKUP_FORMAT;
@@ -27,7 +27,7 @@ export class WrongPassphraseError extends Error {
 
 export class NotABackupError extends Error {
   constructor() {
-    super('This file is not a Khata backup');
+    super('This file is not a Pawket backup');
     this.name = 'NotABackupError';
   }
 }

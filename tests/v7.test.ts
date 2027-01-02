@@ -27,24 +27,6 @@ async function freshDb(): Promise<SQLiteDatabase> {
   return d;
 }
 
-describe('v7 Pawket rename & update identity', () => {
-  it('exposes Pawket in user-facing config/report while keeping com.prem.khata update identity unchanged', async () => {
-    expect(APP_NAME).toBe('Pawket');
-    const appJson = JSON.parse(readFileSync(join(ROOT, 'app.json'), 'utf8'));
-    expect(appJson.expo.name).toBe('Pawket');
-    expect(appJson.expo.web.name).toBe('Pawket');
-    expect(appJson.expo.web.shortName).toBe('Pawket');
-    expect(appJson.expo.android.package).toBe('com.prem.khata');
-    expect(appJson.expo.slug).toBe('sms-ai');
-
-    const workflow = readFileSync(join(ROOT, '.github/workflows/build-apk.yml'), 'utf8');
-    expect(workflow).toContain('--title "Pawket ${KHATA_VERSION_NAME}"');
-
-    await freshDb();
-    const report = await buildParserReport();
-    expect(report.startsWith('Pawket parser report\n')).toBe(true);
-  });
-});
 
 describe('v7 append-only audit log (Migration #5)', () => {
   it('upgrades a v4 DB cleanly, logs balance/txn/cash edits, preserves history across re-sync, and excludes audit rows from totals', async () => {
@@ -141,35 +123,6 @@ describe('v7 monthly net movement reconciliation', () => {
   });
 });
 
-describe('v7 credit card liabilities (never assets)', () => {
-  it('keeps card available limits out of assets and never nets liabilities across cards', () => {
-    const items = [
-      { kind: 'bank' as const, balancePaise: 10_000_00 },
-      { kind: 'credit_card' as const, balancePaise: 80_000_00, outstandingPaise: 20_000_00, liabilityKind: 'limit' as const },
-      { kind: 'credit_card' as const, balancePaise: 1_05_000_00, outstandingPaise: 0, liabilityKind: 'limit' as const },
-      { kind: 'credit_card' as const, balancePaise: 50_000_00, outstandingPaise: null, liabilityKind: 'unknown' as const }, // unknown outstanding
-      { kind: 'loan' as const, balancePaise: 15_000_00 },
-    ];
-    expect(computePortfolioSummary(items)).toEqual({
-      totalAssetsPaise: 10_000_00,
-      totalLiabilitiesPaise: 35_000_00, // 20k owed + 15k loan
-      netWorthPaise: -25_000_00,
-      accountsWithoutBalance: 1, // unknown-outstanding card
-      estimatedAccountCount: 0,
-      unknownLiabilityCount: 1,
-      liabilitiesPartial: true,
-      hasStatementDueFallback: false,
-    });
-    expect(computeSectionTotals(items)).toEqual({
-      bankPaise: 10_000_00,
-      cardOwedPaise: 20_000_00,
-      cardUnknownCount: 1,
-      cardHasStatementDueFallback: false,
-      loanOwedPaise: 15_000_00,
-      walletPaise: null,
-    });
-  });
-});
 
 describe('v7 exact source message navigation', () => {
   it('resolves exact message windows past page 1 for repeated opens from the same thread', async () => {

@@ -5,7 +5,7 @@
   android:orientation="vertical">
 
   <TextView
-    android:id="@+id/khata_otp_from"
+    android:id="@+id/pawket_otp_from"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:ellipsize="end"
@@ -13,7 +13,7 @@
     android:textAppearance="@style/TextAppearance.Compat.Notification.Info" />
 
   <TextView
-    android:id="@+id/khata_otp_code"
+    android:id="@+id/pawket_otp_code"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:fontFamily="monospace"
@@ -25,7 +25,7 @@
 
   <!-- Only shown in the expanded layout; kept here so both layouts share ids. -->
   <TextView
-    android:id="@+id/khata_otp_body"
+    android:id="@+id/pawket_otp_body"
     android:layout_width="0dp"
     android:layout_height="0dp"
     android:visibility="gone" />

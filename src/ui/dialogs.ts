@@ -36,10 +36,10 @@ export function toast(message: string): void {
     return;
   }
   if (Platform.OS === 'web' && typeof document !== 'undefined') {
-    let el = document.getElementById('khata-toast');
+    let el = document.getElementById('pawket-toast');
     if (!el) {
       el = document.createElement('div');
-      el.id = 'khata-toast';
+      el.id = 'pawket-toast';
       el.setAttribute('role', 'status');
       el.setAttribute('data-testid', 'toast');
       Object.assign(el.style, {

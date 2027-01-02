@@ -18,9 +18,7 @@ import {
   openAppDetails,
   removeAccountRule,
   requestDefaultSmsAppDetailed,
-  restrictedSettingsState,
   shareParserReport,
-  supports,
   SWIPE_KEYS,
   swipePrefs,
   type SwipeAction,
@@ -31,7 +29,7 @@ import type { RootProps } from '../navTypes';
 import { SWIPE_META } from '../SwipeRow';
 import { useTheme, type ThemePref } from '../theme';
 import { buildColors, listThemes, onColor, type ThemeDef } from '../themes';
-import { RestrictedSteps, Steps } from './Gate';
+import { Steps } from './Gate';
 
 function Row(props: { icon: IconName; title: string; sub?: string; onPress?: () => void; right?: React.ReactNode; testID?: string; danger?: boolean }) {
   const { colors } = useTheme();
@@ -119,7 +117,6 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
   const available = smsAvailable();
   const [defState, setDefState] = useState<DefaultState>('checking');
   const [hasPerms, setHasPerms] = useState<boolean | null>(null);
-  const [restrictedOpen, setRestrictedOpen] = useState(false);
   const [permHelpOpen, setPermHelpOpen] = useState(false);
   const [swipeEdit, setSwipeEdit] = useState<'left' | 'right' | null>(null);
   const [pass, setPass] = useState<PassMode | null>(null);
@@ -158,14 +155,9 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
     const r = await requestDefaultSmsAppDetailed();
     if (r === 'granted') {
       toast(`${APP_NAME} is now your SMS app`);
-      setRestrictedOpen(false);
-    } else if (r === 'restricted') {
-      setRestrictedOpen(true);
     } else if (r === 'unavailable') {
       setDefState('unavailable');
-      setRestrictedOpen(false);
     } else {
-      setRestrictedOpen(false);
       if (await confirm('Set the default SMS app in Settings?', 'Android did not show its prompt. You can choose Pawket under Default apps > SMS app.', 'Open Settings')) {
         await native.openDefaultAppsSettings();
       }
@@ -199,7 +191,7 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
   };
 
   const overrideList = Object.entries(overrides ?? {});
-  const swipeOptions: SwipeAction[] = ['delete', 'read', ...(supports('archiveThread') || supports('setArchived') ? (['archive'] as SwipeAction[]) : []), 'block', 'none'];
+  const swipeOptions: SwipeAction[] = ['delete', 'read', 'archive', 'mute', 'block', 'none'];
   const version = appJson.expo.version;
 
   return (
@@ -401,7 +393,7 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
         <Row
           icon="cloud-download-outline"
           title="Restore from backup"
-          sub="Pick a .khata backup file"
+          sub="Pick a .pawket backup file"
           testID="settings-import"
           onPress={async () => {
             try {
@@ -422,16 +414,6 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
         <Text style={[fonts.mono, { color: colors.primary, fontSize: 10, letterSpacing: 1.6, marginTop: 4 }]}>{TAGLINE}</Text>
         <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 6 }}>Version {version} · nothing leaves your phone unless you share it</Text>
       </View>
-
-      <Sheet visible={restrictedOpen} onClose={() => setRestrictedOpen(false)} title="Allow restricted settings" testID="restricted-sheet">
-        <View style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
-          <Text style={{ color: colors.textMuted, marginBottom: 14, lineHeight: 20 }}>
-            Android blocks the default SMS app prompt for apps installed from a file until you allow it.
-          </Text>
-          <RestrictedSteps />
-          <Button title="Retry" icon="refresh" onPress={() => void askDefault()} style={{ marginTop: 8 }} testID="restricted-retry" />
-        </View>
-      </Sheet>
 
       <Sheet visible={permHelpOpen} onClose={() => setPermHelpOpen(false)} title="Permissions" testID="permissions-sheet">
         <PermissionsHelp onClose={() => setPermHelpOpen(false)} />
@@ -500,23 +482,12 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
   );
 }
 
-/** What to do in App info; the steps differ when Android's restricted settings are on. */
+/** What to do in App info. */
 function PermissionsHelp({ onClose }: { onClose: () => void }) {
   const { colors } = useTheme();
-  const { data: restricted } = useLive(restrictedSettingsState, [], []);
   return (
     <View style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
-      <Steps
-        steps={
-          restricted === 'restricted'
-            ? [
-                { text: 'Open App info (button below).' },
-                { text: 'Tap ⋮ at the top right, then “Allow restricted settings”.' },
-                { text: 'Open Permissions and allow SMS, Contacts, Phone and Notifications.' },
-              ]
-            : [{ text: 'Open App info (button below).' }, { text: 'Open Permissions and allow SMS, Contacts, Phone and Notifications.' }, { text: 'Come back to Pawket.' }]
-        }
-      />
+      <Steps steps={[{ text: 'Open App info (button below).' }, { text: 'Open Permissions and allow SMS, Contacts, Phone and Notifications.' }, { text: 'Come back to Pawket.' }]} />
       <Text style={{ color: colors.textMuted, fontSize: 12, marginBottom: 10 }}>Contacts show names instead of numbers. Notifications announce new messages and reminders.</Text>
       <Button
         title="Open App info"

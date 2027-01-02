@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.app.Service
 import android.content.Intent
@@ -19,14 +19,14 @@ class RespondViaMessageService : Service() {
     val (addresses, uriBody) = Addresses.parse(intent.data)
     val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: uriBody
     val subId = SmsDeliverReceiver.subscriptionId(intent)
-    thread(name = "khata-respond") {
+    thread(name = "pawket-respond") {
       try {
         if (!text.isNullOrBlank()) {
           addresses.forEach { addr ->
             try {
               SmsSender.send(this, addr, text, subId)
             } catch (e: Exception) {
-              Log.e("KhataSms", "respond-via-message failed", e)
+              Log.e("PawketSms", "respond-via-message failed", e)
               Notifier.ensureChannels(this)
               Notifier.showSendFailed(this, addr, null)
             }

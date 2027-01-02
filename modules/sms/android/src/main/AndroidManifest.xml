@@ -12,9 +12,8 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <uses-permission android:name="android.permission.VIBRATE" />
-  <!-- Exact reminders. Android 12: auto-granted; Android 13+: USE_EXACT_ALARM (calendar-style reminders). -->
-  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
-  <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+  <!-- Exact reminders when the user allows it; otherwise Android delivers them approximately. -->
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
   <!-- Phones without telephony can still install (they just cannot be the SMS app). -->
   <uses-feature android:name="android.hardware.telephony" android:required="false" />
@@ -29,7 +28,7 @@
 
     <!-- 1. Incoming SMS (only the default SMS app gets SMS_DELIVER). Only the system can send it. -->
     <receiver
-      android:name="com.prem.khata.sms.SmsDeliverReceiver"
+      android:name="com.prem.pawket.sms.SmsDeliverReceiver"
       android:exported="true"
       android:permission="android.permission.BROADCAST_SMS">
       <intent-filter>
@@ -39,7 +38,7 @@
 
     <!-- 2. Incoming MMS notification (WAP push). Not downloaded; the user is told about it. -->
     <receiver
-      android:name="com.prem.khata.sms.MmsWapPushReceiver"
+      android:name="com.prem.pawket.sms.MmsWapPushReceiver"
       android:exported="true"
       android:permission="android.permission.BROADCAST_WAP_PUSH">
       <intent-filter>
@@ -50,7 +49,7 @@
 
     <!-- 3. "Reply with message" from the incoming-call screen. Only telephony can bind/start it. -->
     <service
-      android:name="com.prem.khata.sms.RespondViaMessageService"
+      android:name="com.prem.pawket.sms.RespondViaMessageService"
       android:exported="true"
       android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">
       <intent-filter>
@@ -66,7 +65,7 @@
     <!-- 4. Compose entry points (other apps, sms: links, share sheet, our notifications).
          Must be exported for the SMS role; it only records a target and opens the app. -->
     <activity
-      android:name="com.prem.khata.sms.ComposeActivity"
+      android:name="com.prem.pawket.sms.ComposeActivity"
       android:exported="true"
       android:excludeFromRecents="true"
       android:noHistory="true"
@@ -97,12 +96,12 @@
     </activity>
 
     <!-- Internal only. -->
-    <receiver android:name="com.prem.khata.sms.SmsSentReceiver" android:exported="false" />
-    <receiver android:name="com.prem.khata.sms.SmsDeliveredReceiver" android:exported="false" />
-    <receiver android:name="com.prem.khata.sms.NotificationActionReceiver" android:exported="false" />
-    <receiver android:name="com.prem.khata.sms.AlarmReceiver" android:exported="false" />
+    <receiver android:name="com.prem.pawket.sms.SmsSentReceiver" android:exported="false" />
+    <receiver android:name="com.prem.pawket.sms.SmsDeliveredReceiver" android:exported="false" />
+    <receiver android:name="com.prem.pawket.sms.NotificationActionReceiver" android:exported="false" />
+    <receiver android:name="com.prem.pawket.sms.AlarmReceiver" android:exported="false" />
     <!-- exported=false still receives broadcasts sent by the system (BOOT_COMPLETED is protected). -->
-    <receiver android:name="com.prem.khata.sms.BootReceiver" android:exported="false">
+    <receiver android:name="com.prem.pawket.sms.BootReceiver" android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

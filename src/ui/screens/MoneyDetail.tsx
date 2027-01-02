@@ -12,7 +12,6 @@ import {
   monthRange,
 } from '../../db/ledger';
 import {
-  accountAllTxns,
   categoryTxns,
   getAccount,
   listAccounts,
@@ -110,7 +109,6 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   const { data: account } = useLive(() => (isCash ? Promise.resolve(null) : (getAccount(accountKey) as Promise<AccountRowV2 | null>)), [accountKey], ['money']);
   const { data: rows } = useLive(() => statementBetween(accountKey, range.start, range.end, 500), [accountKey, range.start, range.end], ['money']);
   const { data: allAudits } = useLive(() => listAuditForAccount(accountKey, 500), [accountKey], ['activity', 'money']);
-  const { data: allTxns } = useLive(() => (isCash ? Promise.resolve([]) : accountAllTxns(accountKey)), [accountKey, isCash], ['money']);
   const { data: balances } = useLive(() => accountBalances(), [], ['money', 'settings']);
   const effectiveKey = account?.key ?? accountKey;
   const balance = balances?.get(effectiveKey) ?? balances?.get(accountKey);
@@ -143,21 +141,9 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   }, [rows]);
 
   const monthBal = useMemo(() => {
-    if (isCash || !account || account.kind === 'credit_card') return null;
-    return computeMonthBalances(
-      balance?.balancePaise,
-      balance?.anchorAt,
-      balance?.stale,
-      (allTxns ?? []).map((t) => ({
-        direction: t.direction,
-        amountPaise: t.amount_paise,
-        occurredAt: t.occurred_at,
-        counts: t.excluded !== 1 && t.duplicate_of == null,
-      })),
-      range.start,
-      range.end,
-    );
-  }, [isCash, account, balance?.balancePaise, balance?.anchorAt, balance?.stale, allTxns, range.start, range.end]);
+    if (isCash || !balance || balance.linkedTo) return null;
+    return computeMonthBalances(balance.ledger, balance.anchors, range.start, range.end, isCard);
+  }, [isCash, balance, isCard, range.start, range.end]);
 
   const monthAudits = useMemo(
     () => (allAudits ?? []).filter((a) => a.created_at >= range.start && a.created_at < range.end),
@@ -207,7 +193,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
           <View style={{ paddingTop: 10, paddingBottom: 6 }}>
             {account ? (
               <>
-                <AccountCard a={{ ...account, txn_count: 0 }} balance={balance} onSetBalance={() => setSetting(true)} onManageClub={() => setClubOpen(true)} />
+                <AccountCard a={{ ...account, txn_count: 0 }} balance={balance} onSetBalance={isCard ? undefined : () => setSetting(true)} onManageClub={() => setClubOpen(true)} />
                 {isCard ? (
                   <View style={styles.acctActions}>
                     <Button
@@ -218,15 +204,6 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
                       onPress={() => setSettingOut(true)}
                       style={{ flex: 1 }}
                       testID="statement-set-outstanding"
-                    />
-                    <Button
-                      title={balance?.availableLimitPaise != null ? 'Update limit' : 'Set limit'}
-                      variant="outline"
-                      icon="card-outline"
-                      compact
-                      onPress={() => setSetting(true)}
-                      style={{ flex: 1 }}
-                      testID="statement-set-balance"
                     />
                   </View>
                 ) : (
@@ -388,7 +365,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
               <SectionTitle style={{ marginTop: 14, marginBottom: 6 }}>
                 {showAll
                   ? `All activity (${totalCount} ${totalCount === 1 ? 'txn' : 'txns'}${monthAudits.length ? ` · ${monthAudits.length} ${monthAudits.length === 1 ? 'edit' : 'edits'}` : ''})`
-                  : `Latest ${Math.min(10, timelineCount)} of ${timelineCount}${monthAudits.length ? ` (${totalCount} txns · ${monthAudits.length} edits)` : ''}`}
+                  : `Latest ${Math.min(10, timelineCount)} of ${timelineCount}${monthAudits.length ? ` (${totalCount} txns · ${monthAudits.length} ${monthAudits.length === 1 ? 'edit' : 'edits'})` : ''}`}
               </SectionTitle>
             ) : null}
           </View>
@@ -425,8 +402,8 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
         testID="statement-list"
       />
       <TxnSheet txnId={txnId} onClose={() => setTxnId(null)} />
-      <BalanceSheet account={setting && account ? account : null} balance={balance} onClose={() => setSetting(false)} />
-      <OutstandingSheet account={settingOut && account ? account : null} balance={balance} onClose={() => setSettingOut(false)} />
+      <BalanceSheet monthStart={range.start} account={setting && account ? account : null} balance={balance} onClose={() => setSetting(false)} />
+      <OutstandingSheet monthStart={range.start} account={settingOut && account ? account : null} balance={balance} onClose={() => setSettingOut(false)} />
       <RenameAccountSheet account={renameOpen && account ? account : null} onClose={() => setRenameOpen(false)} />
       <ClubAccountsSheet account={clubOpen && account ? account : null} allAccounts={allAccounts ?? []} onClose={() => setClubOpen(false)} />
     </View>

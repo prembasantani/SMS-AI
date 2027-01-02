@@ -160,7 +160,7 @@ describe('backup crypto', () => {
     return b;
   };
   it('round-trips UTF-8 and base64', () => {
-    const s = 'Khata ₹ 1,23,456 — नमस्ते 😀';
+    const s = 'Pawket ₹ 1,23,456 — नमस्ते 😀';
     expect(utf8Decode(utf8Encode(s))).toBe(s);
     expect(utf8Encode(s)).toEqual(new TextEncoder().encode(s));
     for (const n of [0, 1, 2, 3, 4, 5, 31]) {

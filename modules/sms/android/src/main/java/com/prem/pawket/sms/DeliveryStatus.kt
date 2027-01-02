@@ -1,10 +1,10 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 /**
  * Pure delivery-report & retry-guard helpers (no Android framework dependencies, so JUnit tests
  * exercise them directly).
  *
- * Multipart delivery persistence uses SharedPreferences ("khata_delivery_parts") keyed by the
+ * Multipart delivery persistence uses SharedPreferences ("pawket_delivery_parts") keyed by the
  * system SMS provider `_id` (`msg_<id>`) alongside an `attempt` token. Storing per-part statuses
  * separately from `Telephony.Sms.STATUS` lets us aggregate out-of-order multipart callbacks and
  * only write STATUS_COMPLETE once every part confirms delivery, while ignoring stale callbacks

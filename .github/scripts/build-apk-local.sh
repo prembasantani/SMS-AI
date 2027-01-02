@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Local signed release build + checks.
-#   npm run apk                 phones: arm64-v8a + armeabi-v7a -> build-output/SMS-AI.apk
+#   npm run apk                 phones: arm64-v8a + armeabi-v7a -> build-output/Pawket.apk
 #   npm run apk -- x86_64       emulator only
-# Reads signing from ~/.khata-signing/khata.env (never commit it).
+# Reads signing from ~/.pawket-signing/pawket.env (never commit it).
 #
 # Low-RAM machines (7 GB): Gradle runs with 1 worker inside a systemd scope capped at
-# KHATA_BUILD_MEM (default 2700M), so it is killed instead of freezing the desktop. R8
+# PAWKET_BUILD_MEM (default 2700M), so it is killed instead of freezing the desktop. R8
 # minification is OFF by default here (the most memory-hungry step); CI minifies.
-# KHATA_MINIFY=true matches CI exactly.
+# PAWKET_MINIFY=true matches CI exactly.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-ENV_FILE="${KHATA_ENV_FILE:-$HOME/.khata-signing/khata.env}"
+ENV_FILE="${PAWKET_ENV_FILE:-$HOME/.pawket-signing/pawket.env}"
 [ -f "$ENV_FILE" ] || { echo "Missing $ENV_FILE (see README, Release signing)"; exit 1; }
 # shellcheck disable=SC1090
 . "$ENV_FILE"
@@ -22,8 +22,8 @@ if pgrep -f "gradle-wrapper.jar" > /dev/null; then
 fi
 
 ARCHS="${1:-arm64-v8a,armeabi-v7a}"
-MINIFY="${KHATA_MINIFY:-false}"
-MEM="${KHATA_BUILD_MEM:-2700M}"
+MINIFY="${PAWKET_MINIFY:-false}"
+MEM="${PAWKET_BUILD_MEM:-2700M}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
 
@@ -45,8 +45,8 @@ cd ..
 
 APK=android/app/build/outputs/apk/release/app-release.apk
 mkdir -p build-output
-cp "$APK" build-output/SMS-AI.apk
-APK=build-output/SMS-AI.apk
+cp "$APK" build-output/Pawket.apk
+APK=build-output/Pawket.apk
 
 "$BT/zipalign" -c -P 16 -v 4 "$APK" > /dev/null && echo "zipalign: OK"
 "$BT/apksigner" verify --verbose --print-certs --min-sdk-version 18 "$APK" | grep -E "Verified using|Signer #1 certificate (DN|SHA-256)"

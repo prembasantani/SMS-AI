@@ -1,8 +1,8 @@
 {
-  "name": "khata-sms",
+  "name": "pawket-sms",
   "version": "1.0.0",
   "private": true,
-  "description": "Local Expo module: default-SMS-app plumbing for SMS AI (Android only)",
+  "description": "Local Expo module: default-SMS-app plumbing for Pawket (Android only)",
   "main": "index.ts",
   "peerDependencies": {
     "expo": "*",

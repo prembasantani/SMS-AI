@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APK_NAME: SMS-AI.apk
+  APK_NAME: Pawket.apk
 
 jobs:
   build:
@@ -85,28 +85,28 @@ jobs:
       - name: Native unit tests (OTP, block list, MMS header)
         if: steps.signing.outputs.available == 'true'
         working-directory: android
-        run: ./gradlew :khata-sms:testDebugUnitTest --no-daemon
+        run: ./gradlew :pawket-sms:testDebugUnitTest --no-daemon
 
       - name: Build signed release APK
         if: steps.signing.outputs.available == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KHATA_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KHATA_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KHATA_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          PAWKET_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          PAWKET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          PAWKET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          export KHATA_KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KHATA_KEYSTORE_FILE"
+          export PAWKET_KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$PAWKET_KEYSTORE_FILE"
           # Increases on every run and never resets, even if the repo or workflow is recreated:
           # 10-second ticks since 2025-01-01 UTC (fits Android's int limit for centuries).
-          export KHATA_VERSION_CODE=$(( ( $(date -u +%s) - 1735689600 ) / 10 ))
-          export KHATA_VERSION_NAME="$(node -p "require('./app.json').expo.version") (build ${GITHUB_RUN_NUMBER})"
-          echo "versionCode=$KHATA_VERSION_CODE versionName=$KHATA_VERSION_NAME"
-          echo "KHATA_VERSION_CODE=$KHATA_VERSION_CODE" >> "$GITHUB_ENV"
-          echo "KHATA_VERSION_NAME=$KHATA_VERSION_NAME" >> "$GITHUB_ENV"
+          export PAWKET_VERSION_CODE=$(( ( $(date -u +%s) - 1735689600 ) / 10 ))
+          export PAWKET_VERSION_NAME="$(node -p "require('./app.json').expo.version") (build ${GITHUB_RUN_NUMBER})"
+          echo "versionCode=$PAWKET_VERSION_CODE versionName=$PAWKET_VERSION_NAME"
+          echo "PAWKET_VERSION_CODE=$PAWKET_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "PAWKET_VERSION_NAME=$PAWKET_VERSION_NAME" >> "$GITHUB_ENV"
           cd android
           ./gradlew assembleRelease --no-daemon
-          rm -f "$KHATA_KEYSTORE_FILE"
+          rm -f "$PAWKET_KEYSTORE_FILE"
 
       - name: Verify APK (zipalign, signatures, ABIs, no INTERNET)
         if: steps.signing.outputs.available == 'true'
@@ -129,7 +129,7 @@ jobs:
           if grep -qi "CN=Android Debug" apksigner.txt; then echo "::error::APK is signed with the debug key"; exit 1; fi
 
           "$BT/aapt2" dump badging "$APK" | tee badging.txt | grep -E "^package:|native-code|sdkVersion|targetSdkVersion|uses-permission"
-          grep -q "package: name='com.prem.khata'" badging.txt
+          grep -q "package: name='com.prem.pawket'" badging.txt
           grep -q "native-code: .*'arm64-v8a'" badging.txt
           grep -q "native-code: .*'armeabi-v7a'" badging.txt
           if grep -q "android.permission.INTERNET" badging.txt; then echo "::error::Release APK requests INTERNET"; exit 1; fi
@@ -140,7 +140,7 @@ jobs:
         if: steps.signing.outputs.available == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: sms-ai-apk-${{ github.run_number }}
+          name: pawket-apk-${{ github.run_number }}
           path: build-output/*
           retention-days: 30
 
@@ -151,15 +151,14 @@ jobs:
         run: |
           TAG="v$(node -p "require('./app.json').expo.version")-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<EOF
-          Pawket ${KHATA_VERSION_NAME}
+          Pawket ${PAWKET_VERSION_NAME}
 
-          - versionCode: ${KHATA_VERSION_CODE}
+          - versionCode: ${PAWKET_VERSION_CODE}
           - commit: ${GITHUB_SHA}
           - SHA-256: $(cut -d' ' -f1 "build-output/${APK_NAME}.sha256")
 
-          Install or update with Obtainium (recommended, see the README), or download **${APK_NAME}** on
-          the phone and open it. It updates an existing Pawket, SMS AI or Khata install (same package
-          \`com.prem.khata\`, same signing key). See the README for first-time setup.
+          Download **${APK_NAME}** and install it. Pawket 2.x uses the package \`com.prem.pawket\`, so it
+          installs as a new app next to any Khata / SMS AI install. Uninstall the old app after installing.
           EOF
           gh release create "$TAG" "build-output/$APK_NAME" "build-output/$APK_NAME.sha256" \
-            --title "Pawket ${KHATA_VERSION_NAME}" --notes-file notes.md --target "$GITHUB_SHA" --latest
+            --title "Pawket ${PAWKET_VERSION_NAME}" --notes-file notes.md --target "$GITHUB_SHA" --latest

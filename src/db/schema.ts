@@ -9,7 +9,7 @@
  * Tables ending in _edits / _state / _rules / overrides / budgets / blocked / settings / message_groups hold
  * user data and are never touched by a re-sync. Everything else is a rebuildable index of the SMS store.
  *
- * v2 (SMS AI): parse provenance, account identity (raw key as parsed, resolved key after the final pass,
+ * v2 (Pawket): parse provenance, account identity (raw key as parsed, resolved key after the final pass,
  * hints for digit-less or unresolved alerts), stated balances as rows, card links, user balances, learned
  * account mappings and message groups. It upgrades a v1 database in place; after it, the app re-runs the
  * analysis once (settings 'parser.version', see sync.ts) so old rows get the new fields.
@@ -279,5 +279,13 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE account_state ADD COLUMN user_outstanding_paise INTEGER;
   ALTER TABLE account_state ADD COLUMN user_outstanding_at INTEGER;
+  `,
+  `
+  CREATE TABLE thread_state (
+    key TEXT PRIMARY KEY NOT NULL,
+    archived_at INTEGER,
+    deleted_at INTEGER,
+    muted INTEGER NOT NULL DEFAULT 0
+  );
   `,
 ];

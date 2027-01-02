@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -7,7 +7,7 @@ import android.provider.Telephony
 import android.util.Log
 
 /**
- * WAP_PUSH_DELIVER for MMS. SMS AI does not download MMS (v1 limit), but it must not lose one
+ * WAP_PUSH_DELIVER for MMS. Pawket does not download MMS (v1 limit), but it must not lose one
  * silently: for an M-Notification.ind it posts a notification telling the user what to do.
  */
 class MmsWapPushReceiver : BroadcastReceiver() {
@@ -22,7 +22,7 @@ class MmsWapPushReceiver : BroadcastReceiver() {
       }
       // Delivery/read reports for MMS we never sent: nothing to do.
     } catch (e: Exception) {
-      Log.e("KhataSms", "WAP push handling failed", e)
+      Log.e("PawketSms", "WAP push handling failed", e)
       Notifier.showMms(context, null)
     }
   }

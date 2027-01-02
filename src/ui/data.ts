@@ -9,7 +9,7 @@ import * as Sharing from 'expo-sharing';
 import { Linking, Platform } from 'react-native';
 
 import Sms from '../../modules/sms';
-import type { DefaultSmsResult, RestrictedSettingsState, RuntimePermissionsResult } from '../../modules/sms';
+import type { DefaultSmsResult, RuntimePermissionsResult } from '../../modules/sms';
 import type { MessageType } from '../core/types';
 import { monthRange, spendByAccount } from '../db/ledger';
 import * as repo from '../db/repo';
@@ -37,29 +37,14 @@ export interface TabInfo {
   label: string;
   unread: number;
 }
-export interface AccountBalance {
-  accountKey: string;
-  balancePaise: number | null;
-  source: 'bank' | 'user' | 'txns' | null;
-  anchorAt: number | null;
-  estimated: boolean;
-  stale?: boolean;
-  availableLimitPaise?: number | null;
-  outstandingPaise?: number | null;
-  liabilityKind?: 'user' | 'limit' | 'statement_due' | 'unknown' | null;
-  userOutstandingAt?: number | null;
-  spentThisMonthPaise: number;
-  derivedFromTxns?: boolean;
-  statementDuePaise?: number | null;
-  statementDueAt?: number | null;
-}
+export type AccountBalance = repo.AccountBalance;
 export interface AccountRule {
   id: string;
   description: string;
   accountKey: string;
 }
 export type AccountMatch = 'exact' | 'suffix' | 'only-candidate';
-export type SwipeAction = 'delete' | 'read' | 'archive' | 'block' | 'none';
+export type SwipeAction = 'delete' | 'read' | 'archive' | 'mute' | 'block' | 'none';
 
 /** v2/v4 fields that may not exist on rows yet */
 export type AccountRowV2 = AccountRow & {
@@ -224,18 +209,10 @@ export async function listTabs(): Promise<TabInfo[]> {
   return tabs;
 }
 
-/** Archive is in the swipe contract but has no function yet in every build; hide it until there is one. */
 /** Unread spam threads, for the overflow menu. */
 export async function spamUnreadCount(): Promise<number> {
   const f = fn<() => Promise<number>>('spamUnreadCount');
   return f ? f() : 0;
-}
-
-export async function archiveThread(key: string): Promise<boolean> {
-  const f = fn<(key: string) => Promise<void>>('archiveThread') ?? fn<(key: string, v: boolean) => Promise<void>>('setArchived');
-  if (!f) return false;
-  await (f as (key: string, v?: boolean) => Promise<void>)(key, true);
-  return true;
 }
 
 export const SWIPE_KEYS = { left: 'ui.swipeLeft', right: 'ui.swipeRight' } as const;
@@ -243,43 +220,20 @@ export const SWIPE_DEFAULTS: Record<'left' | 'right', SwipeAction> = { left: 'de
 
 export async function swipePrefs(): Promise<Record<'left' | 'right', SwipeAction>> {
   const [l, r] = await Promise.all([repo.getSetting(SWIPE_KEYS.left), repo.getSetting(SWIPE_KEYS.right)]);
-  const ok = (v: string | null): v is SwipeAction => v === 'delete' || v === 'read' || v === 'archive' || v === 'block' || v === 'none';
+  const ok = (v: string | null): v is SwipeAction => v === 'delete' || v === 'read' || v === 'archive' || v === 'mute' || v === 'block' || v === 'none';
   return { left: ok(l) ? l : SWIPE_DEFAULTS.left, right: ok(r) ? r : SWIPE_DEFAULTS.right };
 }
 
 // ---------- money ----------
 
-/** v1 fallback: the last stated balance, no estimate; spend from this month's ledger. */
-async function fallbackBalances(now: number): Promise<AccountBalance[]> {
-  const range = monthRange(now, 0);
-  const [accounts, ledger] = await Promise.all([repo.listAccounts(), repo.ledgerBetween(range.start, range.end)]);
-  const spent = spendByAccount(ledger, range);
-  return accounts.map((a) => {
-    const card = a.kind === 'credit_card';
-    return {
-      accountKey: a.key,
-      balancePaise: card ? null : a.balance_paise,
-      source: !card && a.balance_paise != null ? 'bank' : null,
-      anchorAt: card ? a.limit_at : a.balance_at,
-      estimated: false,
-      stale: false,
-      availableLimitPaise: card ? a.avail_limit_paise : undefined,
-      outstandingPaise: null,
-      spentThisMonthPaise: spent.get(a.key) ?? 0,
-    };
-  });
-}
-
 export async function accountBalances(now = Date.now()): Promise<Map<string, AccountBalance>> {
-  const f = fn<(now?: number) => Promise<AccountBalance[]>>('accountBalances');
-  const list = f ? await f(now) : await fallbackBalances(now);
-  return new Map(list.map((b) => [b.accountKey, b]));
+  return new Map((await repo.accountBalances(now)).map((b) => [b.accountKey, b]));
 }
 
-export async function setUserBalance(accountKey: string, balancePaise: number): Promise<boolean> {
+export async function setUserBalance(accountKey: string, balancePaise: number, at = Date.now()): Promise<boolean> {
   const f = fn<(k: string, p: number, at?: number) => Promise<void>>('setUserBalance');
   if (!f) return false;
-  await f(accountKey, balancePaise, Date.now());
+  await f(accountKey, balancePaise, at);
   return true;
 }
 
@@ -384,7 +338,7 @@ export async function unassignedCount(): Promise<number> {
 
 // ---------- native: permissions and the default SMS role (modules/sms, Native agent) ----------
 
-export type { DefaultSmsResult, PermissionState, RestrictedSettingsState, RuntimePermissionsResult as PermissionsResult } from '../../modules/sms';
+export type { DefaultSmsResult, PermissionState, RuntimePermissionsResult as PermissionsResult } from '../../modules/sms';
 
 const ALL_GRANTED: RuntimePermissionsResult = { sms: 'granted', contacts: 'granted', phone: 'granted', notifications: 'granted' };
 
@@ -412,16 +366,7 @@ export async function requestRuntimePermissions(): Promise<RuntimePermissionsRes
   return { sms: st, contacts: st, phone: st, notifications: st };
 }
 
-export async function restrictedSettingsState(): Promise<RestrictedSettingsState> {
-  if (!smsAvailable()) return 'not_applicable';
-  try {
-    return await Sms.getRestrictedSettingsState();
-  } catch {
-    return 'unknown';
-  }
-}
-
-/** Settings > Apps > SMS AI. */
+/** Settings > Apps > Pawket. */
 export async function openAppDetails(): Promise<void> {
   try {
     if (smsAvailable()) return await Sms.openAppDetails();

@@ -36,7 +36,7 @@ async function guard<T>(fallback: T, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    console.warn('[khata] native call failed', e);
+    console.warn('[pawket] native call failed', e);
     return fallback;
   }
 }
@@ -49,6 +49,8 @@ export const native = {
   getSims: () => guard<SimInfo[]>([], () => Sms.getSims()),
   lookupContacts: (addresses: string[]) => guard<Record<string, string>>({}, () => Sms.lookupContacts(addresses)),
   setBlockedSenders: (addresses: string[]) => guard<void>(undefined, () => Sms.setBlockedSenders(addresses)),
+  setMutedSenders: (addresses: string[]) => guard<void>(undefined, () => Sms.setMutedSenders(addresses)),
+  markMessageUnread: (messageId: string) => guard<void>(undefined, () => Sms.markMessageUnread(messageId)),
   markThreadRead: (threadId: string) => guard<void>(undefined, () => Sms.markThreadRead(threadId)),
   scheduleNotification: (id: string, at: number, title: string, body: string) =>
     guard<void>(undefined, () => Sms.scheduleNotification(id, at, title, body)),

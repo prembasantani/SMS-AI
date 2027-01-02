@@ -95,7 +95,7 @@ function analyseSafe(m: Incoming, overrides: CategoryOverrides): Analysis {
   try {
     return analyze({ id: m.rawId, address: m.address, body: m.body, date: m.date }, overrides);
   } catch (e) {
-    console.warn('[khata] analyze failed', e);
+    console.warn('[pawket] analyze failed', e);
     return fallbackAnalysis(m.address);
   }
 }
@@ -579,7 +579,7 @@ export function syncNow(): Promise<void> {
       } while (again);
       setState({ phase: 'idle', error: null, lastSyncAt: Date.now() });
     } catch (e) {
-      console.warn('[khata] sync failed', e);
+      console.warn('[pawket] sync failed', e);
       setState({ phase: 'idle', error: e instanceof Error ? e.message : String(e) });
     } finally {
       running = null;
@@ -598,7 +598,7 @@ async function exclusive(phase: SyncPhase, job: () => Promise<void>): Promise<vo
       await job();
       setState({ phase: 'idle', lastSyncAt: Date.now() });
     } catch (e) {
-      console.warn(`[khata] ${phase} failed`, e);
+      console.warn(`[pawket] ${phase} failed`, e);
       setState({ phase: 'idle', error: e instanceof Error ? e.message : String(e) });
       throw e;
     } finally {

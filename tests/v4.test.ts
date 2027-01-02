@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SQLiteDatabase } from './shims/expo-sqlite';
 import { __setDbForTests, migrate, type Db } from '../src/db/database';
-import { computeMonthBalances, computePortfolioSummary } from '../src/db/ledger';
+import { computePortfolioSummary } from '../src/db/ledger';
 import * as repo from '../src/db/repo';
 import { importMessages } from '../src/db/sync';
 import { findAmounts } from '../src/core/text';
@@ -49,51 +49,6 @@ describe('v4 balance phrasing regressions', () => {
       date: Date.UTC(2026, 11, 5, 10),
     });
     expect(r.balance?.balancePaise).toBe(450000);
-  });
-});
-
-describe('v4 computeMonthBalances (statement opening & closing)', () => {
-  const decStart = new Date(2026, 11, 1).getTime();
-  const janStart = new Date(2027, 0, 1).getTime();
-  const febStart = new Date(2027, 1, 1).getTime();
-  const dec5 = new Date(2026, 11, 5, 10).getTime();
-  const dec10 = new Date(2026, 11, 10, 12).getTime();
-
-  const txns = [
-    { direction: 'debit' as const, amountPaise: 100_00, occurredAt: dec5, counts: true },
-    { direction: 'debit' as const, amountPaise: 50_00, occurredAt: dec10, counts: true },
-  ];
-
-  it('carries prior closing balance into an empty month (Jan 2027)', () => {
-    const r = computeMonthBalances(203_65, dec5, false, txns, janStart, febStart);
-    expect(r).toEqual({
-      openingPaise: 203_65,
-      closingPaise: 203_65,
-      lastActivityAt: dec10,
-    });
-  });
-
-  it('computes exact opening and closing balances for an active month (Dec 2026)', () => {
-    const r = computeMonthBalances(203_65, dec5, false, txns, decStart, janStart);
-    expect(r.closingPaise).toBe(203_65);
-    expect(r.openingPaise).toBe(353_65); // 203.65 + 100 + 50
-  });
-
-  it('preserves negative balances and returns nulls when stale or missing anchor', () => {
-    const neg = computeMonthBalances(-500_00, dec5, false, txns, janStart, febStart);
-    expect(neg.openingPaise).toBe(-500_00);
-    expect(neg.closingPaise).toBe(-500_00);
-
-    expect(computeMonthBalances(null, null, false, txns, janStart, febStart)).toEqual({
-      openingPaise: null,
-      closingPaise: null,
-      lastActivityAt: null,
-    });
-    expect(computeMonthBalances(500_00, dec5, true, txns, janStart, febStart)).toEqual({
-      openingPaise: null,
-      closingPaise: null,
-      lastActivityAt: null,
-    });
   });
 });
 

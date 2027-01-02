@@ -1,6 +1,6 @@
 {
   "platforms": ["android"],
   "android": {
-    "modules": ["com.prem.khata.sms.KhataSmsModule"]
+    "modules": ["com.prem.pawket.sms.PawketSmsModule"]
   }
 }

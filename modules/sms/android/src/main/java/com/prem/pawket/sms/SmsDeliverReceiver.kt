@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.content.BroadcastReceiver
 import android.content.ContentUris
@@ -54,7 +54,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
     val threadId = row?.threadId ?: -1L
     val date = row?.date ?: System.currentTimeMillis()
 
-    if (!BlockList.isBlocked(context, address)) {
+    if (!BlockList.isBlocked(context, address) && !BlockList.isMuted(context, address)) {
       Notifier.ensureChannels(context)
       val code = Otp.extract(body)
       if (code != null) {
@@ -74,7 +74,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
   }
 
   companion object {
-    private const val TAG = "KhataSms"
+    private const val TAG = "PawketSms"
     // Single thread keeps messages in arrival order.
     private val EXECUTOR = Executors.newSingleThreadExecutor()
 

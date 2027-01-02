@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.content.Context
 import android.net.Uri
@@ -14,17 +14,17 @@ object Bridge {
   const val EVENT_CHANGED = "onMessagesChanged"
   const val EVENT_LAUNCH = "onLaunchTarget"
 
-  @Volatile private var module: WeakReference<KhataSmsModule>? = null
+  @Volatile private var module: WeakReference<PawketSmsModule>? = null
 
-  fun attach(m: KhataSmsModule) { module = WeakReference(m) }
-  fun detach(m: KhataSmsModule) { if (module?.get() === m) module = null }
+  fun attach(m: PawketSmsModule) { module = WeakReference(m) }
+  fun detach(m: PawketSmsModule) { if (module?.get() === m) module = null }
 
   fun emit(event: String, payload: Bundle = Bundle()) {
     val m = module?.get() ?: return
     try {
       m.sendEvent(event, payload)
     } catch (e: Exception) {
-      Log.w("KhataSms", "emit $event failed", e)
+      Log.w("PawketSms", "emit $event failed", e)
     }
   }
 }

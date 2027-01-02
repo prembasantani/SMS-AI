@@ -48,6 +48,8 @@ export const OPTICAL_OFFSET_UNITS = 1.5;
 
 export const TAGLINE = 'ON-DEVICE · OFFLINE · PRIVATE';
 export const APP_NAME = 'Pawket';
+/** Shown next to the name, after a divider. */
+export const APP_LABEL = 'AI SMS Finance';
 
 function relLum(hex: string): number {
   const clean = hex.replace('#', '');

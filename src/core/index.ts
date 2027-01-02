@@ -5,7 +5,7 @@ export { matchTemplate, templatesFor, TEMPLATE_ISSUERS } from './templates';
 export type { Template, TemplateEvent, TemplateHit } from './templates';
 
 /** Bump when parsing changes in a way that should re-run analysis over stored messages. */
-export const PARSER_VERSION = 2;
+export const PARSER_VERSION = 3;
 export { CATEGORIES, normalizeCounterparty } from './categories';
 export { dedupeKeyMatches, dedupeTransactions, buildAccounts } from './ledger';
 export type { LedgerAccount, LedgerInput } from './ledger';

@@ -12,7 +12,10 @@ import {
   alertsToFire,
   budgetProgress,
   CASH_ACCOUNT_KEY,
+  balanceAt,
   computeBalance,
+  type Anchor,
+  type RunningTxn,
   isSpend,
   formatPaise,
   monthRange,
@@ -44,6 +47,8 @@ export async function setSetting(key: string, value: string | null): Promise<voi
 export type ThreadFilter = 'all' | 'personal' | 'unknown' | 'otp' | 'delivery' | 'transaction' | 'spam' | 'unread';
 
 export interface ThreadRow {
+  muted?: number;
+  folder?: ThreadFolder | null;
   key: string;
   source: string;
   address: string;
@@ -98,8 +103,11 @@ const TAB_SQL = `CASE
 
 const THREAD_SELECT = `
   SELECT t.*, COALESCE(c.name, t.sender_name) AS name, c.name AS contact_name,
-    CASE WHEN b.key IS NULL THEN 0 ELSE 1 END AS blocked, ${TAB_SQL} AS tab
+    CASE WHEN b.key IS NULL THEN 0 ELSE 1 END AS blocked, ${TAB_SQL} AS tab,
+    COALESCE(ts.muted, 0) AS muted,
+    CASE WHEN ts.deleted_at >= t.last_date THEN 'deleted' WHEN ts.archived_at >= t.last_date THEN 'archived' END AS folder
   FROM threads t
+  LEFT JOIN thread_state ts ON ts.key = t.key
   LEFT JOIN contacts c ON c.key = t.key
   LEFT JOIN blocked b ON b.key = t.key`;
 
@@ -118,13 +126,13 @@ const FILTER_SQL: Record<ThreadFilter, string> = {
 export async function listThreads(bucket: Bucket, filter: ThreadFilter): Promise<ThreadRow[]> {
   if (filter === 'all') {
     return db().getAllAsync<ThreadRow>(
-      `${THREAD_SELECT} WHERE t.bucket = ? AND b.key IS NULL ORDER BY t.last_date DESC`,
+      `SELECT * FROM (${THREAD_SELECT} WHERE t.bucket = ? AND b.key IS NULL) WHERE folder IS NULL ORDER BY last_date DESC`,
       bucket,
     );
   }
   const blockedClause = filter === 'spam' ? '' : 'AND b.key IS NULL';
   return db().getAllAsync<ThreadRow>(
-    `${THREAD_SELECT} WHERE (${FILTER_SQL[filter]}) ${blockedClause} ORDER BY t.last_date DESC`,
+    `SELECT * FROM (${THREAD_SELECT} WHERE (${FILTER_SQL[filter]}) ${blockedClause}) WHERE folder IS NULL ORDER BY last_date DESC`,
   );
 }
 
@@ -135,7 +143,10 @@ export async function getThread(key: string): Promise<ThreadRow | null> {
 export async function unreadCounts(): Promise<{ important: number; promotional: number }> {
   const rows = await db().getAllAsync<{ bucket: Bucket; n: number }>(
     `SELECT t.bucket, COUNT(*) AS n FROM threads t LEFT JOIN blocked b ON b.key = t.key
-     WHERE t.unread > 0 AND b.key IS NULL GROUP BY t.bucket`,
+     LEFT JOIN thread_state ts ON ts.key = t.key
+     WHERE t.unread > 0 AND b.key IS NULL
+       AND COALESCE(ts.deleted_at, 0) < t.last_date AND COALESCE(ts.archived_at, 0) < t.last_date
+     GROUP BY t.bucket`,
   );
   const out = { important: 0, promotional: 0 };
   for (const r of rows) out[r.bucket] = r.n;
@@ -281,7 +292,7 @@ export async function refreshThreadsTx(keys: string[]): Promise<void> {
 
 export class NotDefaultAppError extends Error {
   constructor() {
-    super('Set Khata as the default SMS app to delete messages');
+    super('Set Pawket as the default SMS app to delete messages');
     this.name = 'NotDefaultAppError';
   }
 }
@@ -327,6 +338,55 @@ export async function deleteLocalTx(d: Db, rows: { id: string; thread_key: strin
 export async function deleteThread(key: string): Promise<void> {
   const ids = await db().getAllAsync<{ id: string }>('SELECT id FROM messages WHERE thread_key = ?', key);
   await deleteMessages(ids.map((r) => r.id));
+}
+
+export type ThreadFolder = 'archived' | 'deleted';
+
+/** Marks the newest received message unread, here and in the phone's SMS store. */
+export async function markThreadUnread(key: string): Promise<void> {
+  const m = await db().getFirstAsync<{ id: string; device_id: string | null }>(
+    `SELECT id, device_id FROM messages WHERE thread_key = ? AND box = 'inbox' ORDER BY date DESC LIMIT 1`,
+    key,
+  );
+  if (!m) return;
+  await write(async (d) => {
+    await d.runAsync('UPDATE messages SET read = 0 WHERE id = ?', m.id);
+    await refreshThreadsTx([key]);
+  });
+  if (m.device_id) await native.markMessageUnread(m.device_id);
+  emit('messages');
+}
+
+/**
+ * Archive or "delete" (move to Deleted): the chat is hidden, its messages and transactions stay. A newer
+ * message brings the chat back. `null` restores it.
+ */
+export async function setThreadFolder(key: string, folder: ThreadFolder | null): Promise<void> {
+  const t = await db().getFirstAsync<{ last_date: number }>('SELECT last_date FROM threads WHERE key = ?', key);
+  const at = Math.max(Date.now(), t?.last_date ?? 0);
+  await write((d) =>
+    d.runAsync(
+      `INSERT INTO thread_state (key, archived_at, deleted_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET archived_at = excluded.archived_at, deleted_at = excluded.deleted_at`,
+      key,
+      folder === 'archived' ? at : null,
+      folder === 'deleted' ? at : null,
+    ),
+  );
+  emit('messages');
+}
+
+export async function listFolder(folder: ThreadFolder): Promise<ThreadRow[]> {
+  return db().getAllAsync<ThreadRow>(`SELECT * FROM (${THREAD_SELECT}) x WHERE x.folder = ? ORDER BY x.last_date DESC`, folder);
+}
+
+/** Muted senders stay in the inbox but never notify. */
+export async function setMuted(key: string, muted: boolean): Promise<void> {
+  await write((d) =>
+    d.runAsync('INSERT INTO thread_state (key, muted) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET muted = excluded.muted', key, muted ? 1 : 0),
+  );
+  await pushBlockedToNative();
+  emit('messages');
 }
 
 // ---------- search ----------
@@ -472,6 +532,10 @@ export async function listBlocked(): Promise<ThreadRow[]> {
 /** Native side compares raw addresses, so send every address seen for each blocked sender, plus the key. */
 export async function pushBlockedToNative(): Promise<void> {
   if (!smsAvailable()) return;
+  const muted = await db().getAllAsync<{ a: string }>(
+    `SELECT DISTINCT address AS a FROM messages WHERE source = 'device' AND thread_key IN (SELECT key FROM thread_state WHERE muted = 1)`,
+  );
+  await native.setMutedSenders(muted.map((r) => r.a));
   const rows = await db().getAllAsync<{ a: string }>(
     `SELECT DISTINCT address AS a FROM messages WHERE thread_key IN (SELECT key FROM blocked) AND source = 'device'
      UNION SELECT key AS a FROM blocked WHERE key NOT LIKE 'demo:%'`,
@@ -1304,7 +1368,7 @@ export function checkBudgetAlerts(now = Date.now()): Promise<void> {
         });
       }
     } catch (e) {
-      console.warn('[khata] budget check failed', e);
+      console.warn('[pawket] budget check failed', e);
     } finally {
       checkingBudgets = null;
     }
@@ -1453,7 +1517,7 @@ export async function deleteGroup(id: string): Promise<void> {
  */
 export async function listAllThreadsByTab(): Promise<{ byTab: Record<string, ThreadRow[]>; groups: MessageGroup[]; tabs: Array<{ tab: InboxTab; label: string; unread: number }>; spamUnread: number }> {
   const [rows, groups] = await Promise.all([
-    db().getAllAsync<ThreadRow>(`SELECT * FROM (${THREAD_SELECT}) x ORDER BY x.last_date DESC`),
+    db().getAllAsync<ThreadRow>(`SELECT * FROM (${THREAD_SELECT}) x WHERE x.folder IS NULL ORDER BY x.last_date DESC`),
     listGroups(),
   ]);
   const byTab: Record<string, ThreadRow[]> = {
@@ -1481,7 +1545,7 @@ export async function listAllThreadsByTab(): Promise<{ byTab: Record<string, Thr
       continue;
     }
     const gRows = await db().getAllAsync<ThreadRow>(
-      `SELECT * FROM (${THREAD_SELECT}) x WHERE x.blocked = 0 AND (${w.sql}) ORDER BY x.last_date DESC`,
+      `SELECT * FROM (${THREAD_SELECT}) x WHERE x.folder IS NULL AND x.blocked = 0 AND (${w.sql}) ORDER BY x.last_date DESC`,
       ...w.args,
     );
     byTab[`group:${g.id}`] = gRows;
@@ -1498,11 +1562,11 @@ export async function listThreadsForTab(tab: InboxTab, opts: { unreadOnly?: bool
     const w = g ? groupWhere(g.rules) : null;
     if (!w) return [];
     return db().getAllAsync<ThreadRow>(
-      `SELECT * FROM (${THREAD_SELECT}) x WHERE x.blocked = 0 AND (${w.sql}) ${unread} ORDER BY x.last_date DESC`,
+      `SELECT * FROM (${THREAD_SELECT}) x WHERE x.folder IS NULL AND x.blocked = 0 AND (${w.sql}) ${unread} ORDER BY x.last_date DESC`,
       ...w.args,
     );
   }
-  return db().getAllAsync<ThreadRow>(`SELECT * FROM (${THREAD_SELECT}) x WHERE x.tab = ? ${unread} ORDER BY x.last_date DESC`, tab);
+  return db().getAllAsync<ThreadRow>(`SELECT * FROM (${THREAD_SELECT}) x WHERE x.folder IS NULL AND x.tab = ? ${unread} ORDER BY x.last_date DESC`, tab);
 }
 
 /**
@@ -1512,7 +1576,7 @@ export async function listThreadsForTab(tab: InboxTab, opts: { unreadOnly?: bool
  */
 export async function listTabs(): Promise<Array<{ tab: InboxTab; label: string; unread: number }>> {
   const counts = await db().getAllAsync<{ tab: string; n: number }>(
-    `SELECT x.tab, SUM(CASE WHEN x.unread > 0 THEN 1 ELSE 0 END) AS n FROM (${THREAD_SELECT}) x GROUP BY x.tab`,
+    `SELECT x.tab, SUM(CASE WHEN x.unread > 0 THEN 1 ELSE 0 END) AS n FROM (${THREAD_SELECT}) x WHERE x.folder IS NULL GROUP BY x.tab`,
   );
   const by = new Map(counts.map((c) => [c.tab, c.n ?? 0]));
   const out: Array<{ tab: InboxTab; label: string; unread: number }> = BASE_TABS.map((t) => ({ ...t, unread: by.get(t.tab) ?? 0 }));
@@ -1540,25 +1604,24 @@ export async function spamUnreadCount(): Promise<number> {
 
 export interface AccountBalance {
   accountKey: string;
-  /** bank / wallet / loan: balance; credit card: available limit (same as availableLimitPaise). null = no anchor and no transactions */
+  /** bank / wallet / loan: balance; credit card: available limit. null = nothing to go on */
   balancePaise: number | null;
   source: 'bank' | 'user' | 'txns' | null;
   anchorAt: number | null;
-  estimated: boolean;
-  /** the balance is the last stated/entered one and too old to estimate from; ask the user to update it */
-  stale: boolean;
   availableLimitPaise?: number | null;
+  /** credit cards: amount owed */
   outstandingPaise?: number | null;
-  liabilityKind?: 'user' | 'limit' | 'statement_due' | 'unknown' | null;
+  liabilityKind?: 'user' | 'txns' | null;
   userOutstandingAt?: number | null;
   spentThisMonthPaise: number;
-  /** true when derived purely from local transactions (no bank/user anchor) */
-  derivedFromTxns?: boolean;
   /** extra (v2): account kind, the bank a linked debit card belongs to, latest card statement due */
   kind: AccountKind;
   linkedTo: string | null;
   statementDuePaise?: number | null;
   statementDueAt?: number | null;
+  /** inputs for `balanceAt`, used for month opening / closing */
+  ledger: RunningTxn[];
+  anchors: Anchor[];
 }
 
 /**
@@ -1614,6 +1677,18 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
     if (!dueBy.has(k)) dueBy.set(k, { paise: r.amount_paise, at: r.due_at });
   }
 
+  // every correction since the last "clear", in the order they were entered
+  const history = new Map<string, Array<{ paise: number; at: number }>>();
+  const corrections = await db().getAllAsync<{ account_key: string; kind: string; after_paise: number | null; created_at: number }>(
+    `SELECT account_key, kind, after_paise, created_at FROM audit_log
+     WHERE account_key IS NOT NULL AND (kind LIKE 'balance!_%' ESCAPE '!' OR kind LIKE 'outstanding!_%' ESCAPE '!') ORDER BY rowid`,
+  );
+  for (const c of corrections) {
+    const id = `${c.kind.startsWith('balance') ? 'b' : 'o'}|${c.account_key}`;
+    if (c.after_paise == null) history.delete(id);
+    else history.set(id, [...(history.get(id) ?? []), { paise: c.after_paise, at: c.created_at }]);
+  }
+
   const merges = await loadMergeMap();
   return accounts.map((a) => {
     const linkedCard = a.isDebitCard && a.linkedTo != null;
@@ -1645,9 +1720,9 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
       txns,
       stated: linkedCard ? [] : group.flatMap((k) => statedBy.get(k) ?? []),
       user: bestUser,
+      userHistory: linkedCard ? [] : group.flatMap((k) => history.get(`b|${k}`) ?? []),
       userOutstanding: bestOut,
-      statementDuePaise: due?.paise ?? null,
-      totalLimitPaise: a.total_limit_paise,
+      userOutstandingHistory: linkedCard ? [] : group.flatMap((k) => history.get(`o|${k}`) ?? []),
       month,
     });
     const out: AccountBalance = {
@@ -1655,10 +1730,9 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
       balancePaise: linkedCard ? null : r.balancePaise,
       source: linkedCard ? null : r.source,
       anchorAt: linkedCard ? null : r.anchorAt,
-      estimated: linkedCard ? false : r.estimated,
-      stale: linkedCard ? false : r.stale,
       spentThisMonthPaise: r.spentThisMonthPaise,
-      derivedFromTxns: linkedCard ? false : r.derivedFromTxns,
+      ledger: txns,
+      anchors: r.anchors,
       kind: a.kind,
       linkedTo: a.linkedTo,
     };
@@ -1680,18 +1754,16 @@ async function requireAccount(key: string): Promise<AccountRow> {
   return a;
 }
 
-/** "Set current balance" (for a credit card: its available limit) as of `at`. Appends an audit_log entry. */
+/** "Set current balance" as of `at` (may be the start of a past month). Appends an audit_log entry on that date. */
 export async function setUserBalance(accountKey: string, balancePaise: number, at = Date.now()): Promise<void> {
   if (!Number.isInteger(balancePaise)) throw new Error('Balance must be a whole number of paise');
   const acc = await requireAccount(accountKey);
-  const prevRow = await db().getFirstAsync<{ user_balance_paise: number | null }>(
-    'SELECT user_balance_paise FROM account_state WHERE key = ?',
-    accountKey,
-  );
-  const balList = await accountBalances(at);
-  const curBal = balList.find((b) => b.accountKey === accountKey);
-  const beforePaise = prevRow?.user_balance_paise ?? (acc.kind === 'credit_card' ? curBal?.availableLimitPaise : curBal?.balancePaise) ?? null;
-  const hadAnchor = prevRow?.user_balance_paise != null || curBal?.source === 'bank' || curBal?.source === 'user';
+  const cur = (await accountBalances(at)).find((b) => b.accountKey === accountKey);
+  const card = acc.kind === 'credit_card';
+  const beforePaise = !cur ? null : card ? cur.availableLimitPaise ?? null : balanceAt(cur.ledger, cur.anchors, at);
+  // nothing to record when the amount already matches
+  if (beforePaise === balancePaise) return;
+  const hadAnchor = !!cur?.anchors.length;
   await write(async (d) => {
     await d.runAsync(
       `INSERT INTO account_state (key, user_balance_paise, user_balance_at) VALUES (?, ?, ?)
@@ -1739,13 +1811,10 @@ export async function setUserOutstanding(accountKey: string, outstandingPaise: n
   }
   const acc = await requireAccount(accountKey);
   if (acc.kind !== 'credit_card') throw new Error('Only credit cards have a direct outstanding override');
-  const prevRow = await db().getFirstAsync<{ user_outstanding_paise: number | null }>(
-    'SELECT user_outstanding_paise FROM account_state WHERE key = ?',
-    accountKey,
-  );
-  const curBal = (await accountBalances(at)).find((b) => b.accountKey === accountKey);
-  const beforePaise = prevRow?.user_outstanding_paise ?? curBal?.outstandingPaise ?? null;
-  const hadPrev = beforePaise != null;
+  const cur = (await accountBalances(at)).find((b) => b.accountKey === accountKey);
+  const beforePaise = cur ? balanceAt(cur.ledger, cur.anchors, at, true) ?? 0 : null;
+  if (beforePaise === outstandingPaise) return;
+  const hadPrev = !!cur?.anchors.length;
   await write(async (d) => {
     await d.runAsync(
       `INSERT INTO account_state (key, user_outstanding_paise, user_outstanding_at) VALUES (?, ?, ?)

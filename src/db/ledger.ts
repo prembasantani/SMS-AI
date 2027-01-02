@@ -304,169 +304,152 @@ export interface StatedValue {
   at: number;
 }
 
-export type LiabilityKind = 'user' | 'limit' | 'statement_due' | 'unknown';
+export type LiabilityKind = 'user' | 'txns';
+
+/** A balance someone stated: the bank in an SMS, or the user as a correction. */
+export interface Anchor {
+  at: number;
+  paise: number;
+  kind: 'bank' | 'user';
+}
+
+export interface RunningTxn {
+  direction: Direction;
+  amountPaise: number;
+  occurredAt: number;
+  counts: boolean;
+  /** balance the bank stated in this alert (after the movement) */
+  balancePaise?: number | null;
+}
+
+/**
+ * The one balance rule: walk the ledger oldest first. Credits add, debits subtract, a stated or corrected
+ * balance replaces the running value from its time onwards. Events before `cutoff` are applied, plus a
+ * correction dated exactly at `cutoff` (so "as of the start of the month" is that month's opening).
+ *
+ * Without a correction the ledger starts from 0, except that a first value stated by the bank is walked
+ * backwards, because it tells us what was there before. Returns null when there is nothing to go on.
+ *
+ * `card`: the value is the amount owed. Spends add, refunds and payments subtract, and it never drops below 0
+ * (a payment larger than the recorded spends settled spends older than the imported SMS).
+ */
+export function balanceAt(txns: RunningTxn[], anchors: Anchor[], cutoff = Infinity, card = false): number | null {
+  const events = [
+    ...txns
+      .filter((t) => t.counts)
+      .map((t) => ({
+        at: t.occurredAt,
+        order: 0,
+        delta: (t.direction === 'credit') !== card ? t.amountPaise : -t.amountPaise,
+        set: card ? null : t.balancePaise ?? null,
+        kind: 'bank' as Anchor['kind'],
+      })),
+    ...anchors.map((a) => ({ at: a.at, order: 1, delta: 0, set: a.paise as number | null, kind: a.kind })),
+  ].sort((a, b) => a.at - b.at || a.order - b.order);
+  if (!events.length) return null;
+
+  let value = 0;
+  if (!card) {
+    let sum = 0;
+    for (const e of events) {
+      sum += e.delta;
+      if (e.set != null) {
+        if (e.kind === 'bank') value = e.set - sum;
+        break;
+      }
+    }
+  }
+  for (const e of events) {
+    if (e.at > cutoff || (e.at === cutoff && e.order === 0)) break;
+    value += e.delta;
+    if (card) value = Math.max(0, value);
+    if (e.set != null) value = e.set;
+  }
+  return value;
+}
 
 export interface BalanceInput {
-  /** credit cards track the available limit; everything else the balance */
   isCard: boolean;
   /** the account's transactions, plus those of debit cards linked to it */
   txns: BalanceTxn[];
   /** balance-only / limit-only messages of the account (and linked cards) */
   stated: StatedValue[];
-  /** "Set current balance" (for cards: the available limit) */
+  /** balance corrections by the user (cards: available limit) */
   user: { paise: number; at: number } | null;
-  /** direct "Set outstanding owed" override for credit cards */
+  userHistory?: Array<{ paise: number; at: number }>;
+  /** "Set outstanding" corrections for credit cards */
   userOutstanding?: { paise: number; at: number } | null;
-  /** latest known statement/current due for credit cards (used as lower-bound fallback when total outstanding is unknown) */
-  statementDuePaise?: number | null;
-  totalLimitPaise: number | null;
+  userOutstandingHistory?: Array<{ paise: number; at: number }>;
   month: { start: number; end: number };
 }
 
 export interface BalanceResult {
-  /** bank / wallet / loan: computed balance; cards: available limit (null when no limit anchor). null = no anchor and no transactions */
+  /** bank / wallet / loan: balance; cards: available limit as last stated, moved by later alerts */
   balancePaise: number | null;
-  /** 'bank' = stated by bank SMS, 'user' = entered by user, 'txns' = accumulated from transactions only (no anchor), null = no data */
   source: 'bank' | 'user' | 'txns' | null;
   anchorAt: number | null;
-  estimated: boolean;
-  /**
-   * The anchor is older than STALE_ANCHOR_MS with alerts after it. The value is then the anchor itself,
-   * not a guess, and the UI asks the user to update it.
-   * Negative bank/wallet estimates are intentionally kept (not flagged stale) so the user can audit alerts.
-   */
-  stale: boolean;
   availableLimitPaise: number | null;
-  /**
-   * Credit cards: known money owed (>= 0) or null when unknown.
-   * Priority: (1) user-set outstanding, (2) max(0, totalLimit - availableLimit), (3) statement due fallback, (4) null (unknown).
-   * Never negative and never inferred from payments exceeding spends.
-   */
+  /** credit cards: amount owed, never negative; null for other accounts */
   outstandingPaise: number | null;
-  /** How `outstandingPaise` was determined for credit cards; null for non-cards. */
   liabilityKind: LiabilityKind | null;
   spentThisMonthPaise: number;
-  /** true when a bank/wallet/loan balance was derived purely from transactions without a bank/user anchor */
-  derivedFromTxns: boolean;
+  /** the corrections and bank statements `balanceAt` needs for this account (cards: outstanding corrections) */
+  anchors: Anchor[];
 }
 
-/** An anchor older than this, with transactions after it, is too old to estimate from. */
-export const STALE_ANCHOR_MS = 45 * 24 * 60 * 60 * 1000;
+const userAnchors = (latest: { paise: number; at: number } | null | undefined, history: Array<{ paise: number; at: number }> = []): Anchor[] =>
+  [...history, ...(latest ? [latest] : [])].map((a) => ({ at: a.at, paise: a.paise, kind: 'user' as const }));
 
-/**
- * One balance per account. Anchor = the latest value the bank stated, or the user's entry if that is newer. Then
- * anchor + credits after it − debits after it, skipping duplicates and excluded alerts; transfers count
- * because money moved. `estimated` when anything was added after the anchor.
- *
- * Non-cards with NO anchor but counted transactions compute net movement (credits − debits) with
- * `source: 'txns'`, `estimated: true`, `derivedFromTxns: true`.
- *
- * Credit cards NEVER infer negative outstanding or "excess credit" from payments exceeding spends.
- * Liability priority: (1) user-set outstanding, (2) max(0, totalLimit − availableLimit),
- * (3) known statement due fallback (labeled clearly as statement/current due), (4) unknown (null).
- */
+/** Current balance of one account, calculated from every counted alert and correction (see `balanceAt`). */
 export function computeBalance(inp: BalanceInput): BalanceResult {
   const want: StatedValue['kind'] = inp.isCard ? 'limit' : 'balance';
-  let anchor: { paise: number; at: number; txnId: string | null } | null = null;
-  for (const t of inp.txns) {
-    const v = inp.isCard ? t.availableLimitPaise : t.balancePaise;
-    if (!t.counts || v == null) continue;
-    if (!anchor || t.occurredAt > anchor.at || (t.occurredAt === anchor.at && anchor.txnId === null)) anchor = { paise: v, at: t.occurredAt, txnId: t.id };
-  }
-  for (const s of inp.stated) {
-    if (s.kind !== want) continue;
-    if (!anchor || s.at > anchor.at) anchor = { paise: s.paise, at: s.at, txnId: null };
-  }
-  let source: BalanceResult['source'] = anchor ? 'bank' : null;
-  // The user's entry wins when it is newer than the bank's last statement (e.g. after "Update" on a stale balance).
-  if (inp.user && (!anchor || inp.user.at > anchor.at)) {
-    anchor = { paise: inp.user.paise, at: inp.user.at, txnId: null };
-    source = 'user';
-  }
+  const stated: Anchor[] = inp.stated.filter((s) => s.kind === want).map((s) => ({ at: s.at, paise: s.paise, kind: 'bank' }));
+  const user = userAnchors(inp.user, inp.userHistory);
+  const counted = inp.txns.filter((t) => t.counts);
+
   let spent = 0;
-  let countedTxns = 0;
-  let netTxns = 0;
   let latestTxnAt: number | null = null;
-  for (const t of inp.txns) {
-    if (!t.counts) continue;
-    countedTxns += 1;
-    netTxns += t.direction === 'credit' ? t.amountPaise : -t.amountPaise;
+  for (const t of counted) {
     if (latestTxnAt == null || t.occurredAt > latestTxnAt) latestTxnAt = t.occurredAt;
     if (t.spend && t.occurredAt >= inp.month.start && t.occurredAt < inp.month.end) spent += t.amountPaise;
   }
 
-  let value: number | null = null;
-  let estimated = false;
-  let stale = false;
-  let derivedFromTxns = false;
-  if (anchor) {
-    value = anchor.paise;
-    let latest = anchor.at;
-    for (const t of inp.txns) {
-      if (!t.counts || t.id === anchor.txnId || t.occurredAt <= anchor.at) continue;
-      value += t.direction === 'credit' ? t.amountPaise : -t.amountPaise;
-      estimated = true;
-      if (t.occurredAt > latest) latest = t.occurredAt;
-    }
-    if (estimated && latest - anchor.at > STALE_ANCHOR_MS) {
-      value = anchor.paise;
-      estimated = false;
-      stale = true;
-    }
-  } else if (countedTxns > 0 && !inp.isCard) {
-    // Non-card with no bank/user anchor: derive accumulated net movement from counted transactions.
-    source = 'txns';
-    estimated = true;
-    derivedFromTxns = true;
-    value = netTxns;
-  }
-
-  let outstandingPaise: number | null = null;
-  let liabilityKind: LiabilityKind | null = null;
-  let cardEstimated = estimated;
-  let cardSource = source;
-  let cardAnchorAt = anchor?.at ?? (derivedFromTxns ? latestTxnAt : null);
+  const fromTxns: Anchor[] = counted.flatMap((t) => {
+    const v = inp.isCard ? t.availableLimitPaise : t.balancePaise;
+    return v == null ? [] : [{ at: t.occurredAt, paise: v, kind: 'bank' as const }];
+  });
+  const last = [...fromTxns, ...stated, ...user].reduce<Anchor | null>((best, a) => (!best || a.at >= best.at ? a : best), null);
 
   if (inp.isCard) {
-    if (inp.userOutstanding != null) {
-      let owed = Math.max(0, inp.userOutstanding.paise);
-      let moved = false;
-      for (const t of inp.txns) {
-        if (!t.counts || t.occurredAt <= inp.userOutstanding.at) continue;
-        owed += t.direction === 'debit' ? t.amountPaise : -t.amountPaise;
-        moved = true;
-      }
-      outstandingPaise = Math.max(0, owed);
-      liabilityKind = 'user';
-      if (moved) cardEstimated = true;
-      if (!anchor || inp.userOutstanding.at > anchor.at) {
-        cardSource = 'user';
-        cardAnchorAt = inp.userOutstanding.at;
-      }
-    } else if (value !== null && inp.totalLimitPaise != null) {
-      // Clamp to >= 0: never present available > total as negative outstanding or "excess credit".
-      outstandingPaise = Math.max(0, inp.totalLimitPaise - value);
-      liabilityKind = 'limit';
-    } else if (inp.statementDuePaise != null && inp.statementDuePaise > 0) {
-      outstandingPaise = inp.statementDuePaise;
-      liabilityKind = 'statement_due';
-    } else {
-      outstandingPaise = null;
-      liabilityKind = 'unknown';
+    // the available limit is information only: it moves from the last stated value and never becomes a debt
+    let available: number | null = null;
+    if (last) {
+      available = last.paise;
+      for (const t of counted) if (t.occurredAt > last.at) available += t.direction === 'credit' ? t.amountPaise : -t.amountPaise;
     }
+    const anchors = userAnchors(inp.userOutstanding, inp.userOutstandingHistory);
+    return {
+      balancePaise: available,
+      source: last?.kind ?? null,
+      anchorAt: last?.at ?? null,
+      availableLimitPaise: available,
+      outstandingPaise: balanceAt(inp.txns, anchors, Infinity, true) ?? 0,
+      liabilityKind: anchors.length ? 'user' : 'txns',
+      spentThisMonthPaise: spent,
+      anchors,
+    };
   }
 
+  const anchors = [...stated, ...user];
   return {
-    balancePaise: value,
-    source: cardSource,
-    anchorAt: cardAnchorAt,
-    estimated: cardEstimated,
-    stale,
-    availableLimitPaise: inp.isCard ? value : null,
-    outstandingPaise,
-    liabilityKind,
+    balancePaise: balanceAt(inp.txns, anchors),
+    source: last?.kind ?? (counted.length ? 'txns' : null),
+    anchorAt: last?.at ?? latestTxnAt,
+    availableLimitPaise: null,
+    outstandingPaise: null,
+    liabilityKind: null,
     spentThisMonthPaise: spent,
-    derivedFromTxns,
+    anchors,
   };
 }
 
@@ -478,141 +461,53 @@ export interface PortfolioAccountInput {
   linkedTo?: string | null;
   balancePaise: number | null;
   outstandingPaise?: number | null;
-  liabilityKind?: LiabilityKind | null;
-  estimated?: boolean;
-  derivedFromTxns?: boolean;
 }
 
 export interface PortfolioSummary {
-  /** Sum of bank/savings + loose debit cards + wallets (including negative estimates). Never includes cards. */
+  /** Bank, loose debit cards and wallets. Never includes credit cards. */
   totalAssetsPaise: number;
-  /** Sum of known credit card owed amounts (including statement-due fallbacks) + loan balances owed. Always >= 0. */
+  /** Card outstanding plus loan balances. Always >= 0. */
   totalLiabilitiesPaise: number;
-  /** totalAssetsPaise - totalLiabilitiesPaise. */
   netWorthPaise: number;
-  /** Accounts with neither a balance anchor nor any counted transactions (or unknown card liability). */
+  /** accounts with no alerts and no entry at all */
   accountsWithoutBalance: number;
-  /** Accounts whose value is derived from transactions only (no bank/user anchor). */
-  estimatedAccountCount: number;
-  /** Number of credit cards or loans whose liability is unknown (totalLiabilitiesPaise is partial when > 0). */
-  unknownLiabilityCount: number;
-  /** True when at least one credit card or loan has unknown liability. */
-  liabilitiesPartial: boolean;
-  /** True when at least one credit card uses statement due as a lower-bound liability fallback. */
-  hasStatementDueFallback: boolean;
 }
 
 export interface SectionTotals {
   bankPaise: number | null;
-  /** Total known credit card owed across cards (always >= 0; includes statement-due fallbacks). */
   cardOwedPaise: number | null;
-  /** Number of credit cards whose liability is unknown. */
-  cardUnknownCount: number;
-  /** True when any credit card in the section uses statement due as its liability fallback. */
-  cardHasStatementDueFallback: boolean;
   loanOwedPaise: number | null;
   walletPaise: number | null;
 }
 
 export function computeSectionTotals(items: PortfolioAccountInput[]): SectionTotals {
-  let bank = 0;
-  let hasBank = false;
-  let cardOwed = 0;
-  let hasCardKnown = false;
-  let cardUnknown = 0;
-  let cardDueFallback = false;
-  let loan = 0;
-  let hasLoan = false;
-  let wallet = 0;
-  let hasWallet = false;
+  const out: SectionTotals = { bankPaise: null, cardOwedPaise: null, loanOwedPaise: null, walletPaise: null };
+  const add = (k: keyof SectionTotals, v: number | null | undefined) => {
+    if (v != null) out[k] = (out[k] ?? 0) + v;
+  };
   for (const a of items) {
     if (a.linkedTo) continue;
-    if (a.kind === 'bank') {
-      if (a.balancePaise != null) {
-        bank += a.balancePaise;
-        hasBank = true;
-      }
-    } else if (a.kind === 'wallet') {
-      if (a.balancePaise != null) {
-        wallet += a.balancePaise;
-        hasWallet = true;
-      }
-    } else if (a.kind === 'loan') {
-      if (a.balancePaise != null) {
-        loan += Math.abs(a.balancePaise);
-        hasLoan = true;
-      }
-    } else if (a.kind === 'credit_card') {
-      if (a.outstandingPaise != null) {
-        hasCardKnown = true;
-        cardOwed += Math.max(0, a.outstandingPaise);
-        if (a.liabilityKind === 'statement_due') cardDueFallback = true;
-      } else {
-        cardUnknown += 1;
-      }
-    }
+    if (a.kind === 'bank') add('bankPaise', a.balancePaise);
+    else if (a.kind === 'wallet') add('walletPaise', a.balancePaise);
+    else if (a.kind === 'loan') add('loanOwedPaise', a.balancePaise == null ? null : Math.abs(a.balancePaise));
+    else add('cardOwedPaise', a.outstandingPaise);
   }
-  return {
-    bankPaise: hasBank ? bank : null,
-    cardOwedPaise: hasCardKnown ? cardOwed : null,
-    cardUnknownCount: cardUnknown,
-    cardHasStatementDueFallback: cardDueFallback,
-    loanOwedPaise: hasLoan ? loan : null,
-    walletPaise: hasWallet ? wallet : null,
-  };
+  return out;
 }
 
-/**
- * Portfolio summary (v8 liability rules):
- * - Total Assets: bank/savings + loose debit cards + wallets (including negative bank estimates).
- *   Credit-card available limits and balances are NEVER added to Total Assets.
- * - Total Liabilities: every credit card's known owed amount (user, limit diff >= 0, or statement-due fallback)
- *   + loan balances owed. Never netted across cards. Tracks `liabilitiesPartial` when any liability is unknown.
- * - Net Value = Total Assets - Total Liabilities.
- */
 export function computePortfolioSummary(items: PortfolioAccountInput[]): PortfolioSummary {
   let assets = 0;
   let liabilities = 0;
   let missing = 0;
-  let estimated = 0;
-  let unknownLiability = 0;
-  let dueFallback = false;
   for (const a of items) {
     if (a.linkedTo) continue;
-    if (a.derivedFromTxns) estimated += 1;
-    if (a.kind === 'credit_card') {
-      if (a.outstandingPaise == null) {
-        missing += 1;
-        unknownLiability += 1;
-        continue;
-      }
-      liabilities += Math.max(0, a.outstandingPaise);
-      if (a.liabilityKind === 'statement_due') dueFallback = true;
-    } else if (a.kind === 'loan') {
-      if (a.balancePaise == null) {
-        missing += 1;
-        unknownLiability += 1;
-        continue;
-      }
-      liabilities += Math.abs(a.balancePaise);
-    } else {
-      if (a.balancePaise == null) {
-        missing += 1;
-        continue;
-      }
-      assets += a.balancePaise;
-    }
+    const v = a.kind === 'credit_card' ? a.outstandingPaise ?? null : a.balancePaise;
+    if (v == null) missing += 1;
+    else if (a.kind === 'credit_card') liabilities += Math.max(0, v);
+    else if (a.kind === 'loan') liabilities += Math.abs(v);
+    else assets += v;
   }
-  return {
-    totalAssetsPaise: assets,
-    totalLiabilitiesPaise: liabilities,
-    netWorthPaise: assets - liabilities,
-    accountsWithoutBalance: missing,
-    estimatedAccountCount: estimated,
-    unknownLiabilityCount: unknownLiability,
-    liabilitiesPartial: unknownLiability > 0,
-    hasStatementDueFallback: dueFallback,
-  };
+  return { totalAssetsPaise: assets, totalLiabilitiesPaise: liabilities, netWorthPaise: assets - liabilities, accountsWithoutBalance: missing };
 }
 
 // ---------- Time-series spend analytics ----------
@@ -860,36 +755,22 @@ export interface MonthBalanceResult {
 }
 
 /**
- * Computes exact opening and closing balances for `[monthStart, monthEnd)` by rolling backward
- * from the account's current trusted balance (`currentBalancePaise`).
- * Guaranteed consistent with AccountCard to the exact paisa. Returns nulls when there is no
- * anchor balance or when the balance is stale.
+ * Opening and closing of one month from the same rule as the current balance. Credit cards are reported as
+ * negative amounts (money owed).
  */
 export function computeMonthBalances(
-  currentBalancePaise: number | null | undefined,
-  anchorAt: number | null | undefined,
-  stale: boolean | undefined,
-  txns: Array<{ direction: Direction; amountPaise: number; occurredAt: number; counts: boolean }>,
+  txns: RunningTxn[],
+  anchors: Anchor[],
   monthStart: number,
   monthEnd: number,
+  card = false,
 ): MonthBalanceResult {
-  if (currentBalancePaise == null || stale) {
-    return { openingPaise: null, closingPaise: null, lastActivityAt: null };
-  }
-  let netAfterMonth = 0;
-  let netInMonth = 0;
+  const opening = balanceAt(txns, anchors, monthStart, card);
+  const closing = balanceAt(txns, anchors, monthEnd - 1, card);
   let lastBefore: number | null = null;
-  for (const t of txns) {
-    if (!t.counts) continue;
-    const delta = t.direction === 'credit' ? t.amountPaise : -t.amountPaise;
-    if (t.occurredAt >= monthEnd) netAfterMonth += delta;
-    else if (t.occurredAt >= monthStart) netInMonth += delta;
-    else if (lastBefore == null || t.occurredAt > lastBefore) lastBefore = t.occurredAt;
-  }
-  const closingPaise = currentBalancePaise - netAfterMonth;
-  const openingPaise = closingPaise - netInMonth;
-  const lastActivityAt = lastBefore ?? (anchorAt != null && anchorAt < monthStart ? anchorAt : null);
-  return { openingPaise, closingPaise, lastActivityAt };
+  for (const t of txns) if (t.counts && t.occurredAt < monthStart && (lastBefore == null || t.occurredAt > lastBefore)) lastBefore = t.occurredAt;
+  const signed = (v: number | null) => (v == null ? null : card && v ? -v : v);
+  return { openingPaise: signed(opening), closingPaise: signed(closing), lastActivityAt: lastBefore };
 }
 
 export interface MonthNetSummary {

@@ -17,7 +17,7 @@ import { pushBlockedToNative } from './repo';
 import { reanalyzeAll } from './sync';
 
 interface BackupPayload {
-  app: 'khata';
+  app: 'pawket';
   v: 1;
   createdAt: number;
   tables: Record<string, Record<string, unknown>[]>;
@@ -63,11 +63,11 @@ export async function collectBackup(): Promise<BackupPayload> {
       `SELECT ${COLUMNS[table].join(', ')} FROM ${table} WHERE ${where}`,
     );
   }
-  return { app: 'khata', v: 1, createdAt: Date.now(), tables };
+  return { app: 'pawket', v: 1, createdAt: Date.now(), tables };
 }
 
 export async function restorePayload(p: BackupPayload): Promise<void> {
-  if (p?.app !== 'khata' || p.v !== 1 || typeof p.tables !== 'object') throw new Error('Unsupported backup contents');
+  if (p?.app !== 'pawket' || p.v !== 1 || typeof p.tables !== 'object') throw new Error('Unsupported backup contents');
   await write(async (d) => {
     for (const [table, where] of Object.entries(TABLES)) {
       const rows = p.tables[table];
@@ -96,7 +96,7 @@ const randomBytes = (n: number) => Crypto.getRandomBytes(n);
 
 function fileName(now = new Date()): string {
   const pad = (x: number) => String(x).padStart(2, '0');
-  return `khata-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.khata`;
+  return `pawket-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.pawket`;
 }
 
 /** Encrypts and hands the file to the share sheet (Android: choose Drive, Files, etc). Web: downloads it. */
@@ -121,7 +121,7 @@ export async function exportBackup(passphrase: string, onProgress?: (f: number) 
   file.create();
   await file.write(text);
   if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is not available on this device');
-  await Sharing.shareAsync(file.uri, { mimeType: 'application/octet-stream', dialogTitle: 'Save Khata backup' });
+  await Sharing.shareAsync(file.uri, { mimeType: 'application/octet-stream', dialogTitle: 'Save Pawket backup' });
 }
 
 /** Lets the user pick a backup file. Returns its text or null if cancelled. */

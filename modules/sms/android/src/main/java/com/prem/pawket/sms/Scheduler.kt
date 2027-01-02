@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -15,8 +15,8 @@ import org.json.JSONObject
  * do not survive a reboot. A reminder that fell due while the phone was off fires at boot.
  */
 object Scheduler {
-  private const val PREFS = "khata_alarms"
-  private const val ACTION_FIRE = "com.prem.khata.sms.ALARM"
+  private const val PREFS = "pawket_alarms"
+  private const val ACTION_FIRE = "com.prem.pawket.sms.ALARM"
   private const val EXTRA_ID = "id"
 
   private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -63,7 +63,7 @@ object Scheduler {
   private fun pendingIntent(context: Context, id: String, flags: Int): PendingIntent? {
     val i = Intent(context, AlarmReceiver::class.java).apply {
       action = ACTION_FIRE
-      data = Uri.parse("khata://alarm/" + Uri.encode(id))
+      data = Uri.parse("pawket://alarm/" + Uri.encode(id))
       putExtra(EXTRA_ID, id)
     }
     return PendingIntent.getBroadcast(context, id.hashCode(), i, flags or PendingIntent.FLAG_IMMUTABLE)
@@ -77,7 +77,7 @@ object Scheduler {
       if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
       else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
     } catch (e: SecurityException) {
-      Log.w("KhataSms", "exact alarm denied, using inexact", e)
+      Log.w("PawketSms", "exact alarm denied, using inexact", e)
       am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
     }
   }

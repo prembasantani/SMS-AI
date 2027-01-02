@@ -21,6 +21,7 @@ export type RootStackParamList = {
   Cash: { id?: string } | undefined;
   Settings: undefined;
   Blocked: undefined;
+  Folder: { folder: 'archived' | 'deleted' };
 };
 
 export type RootProps<K extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, K>;

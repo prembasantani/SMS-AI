@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -18,13 +18,13 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 
 object Notifier {
-  private const val TAG = "KhataSms"
+  private const val TAG = "PawketSms"
 
-  const val CH_MESSAGES = "khata_messages"
-  const val CH_OTP = "khata_otp"
-  const val CH_MMS = "khata_mms"
-  const val CH_ALERTS = "khata_alerts"
-  const val CH_REMINDERS = "khata_reminders"
+  const val CH_MESSAGES = "pawket_messages"
+  const val CH_OTP = "pawket_otp"
+  const val CH_MMS = "pawket_mms"
+  const val CH_ALERTS = "pawket_alerts"
+  const val CH_REMINDERS = "pawket_reminders"
 
   // Notifications are keyed by (tag, id); the id is constant per kind.
   private const val ID_THREAD = 1
@@ -86,7 +86,7 @@ object Notifier {
   fun openIntent(context: Context, threadId: Long?, address: String?): PendingIntent {
     val i = Intent(context, ComposeActivity::class.java).apply {
       action = ComposeActivity.ACTION_OPEN
-      data = Uri.parse("khata://open/${threadId ?: 0}")
+      data = Uri.parse("pawket://open/${threadId ?: 0}")
       threadId?.let { putExtra(ComposeActivity.EXTRA_THREAD_ID, it) }
       address?.let { putExtra(ComposeActivity.EXTRA_ADDRESS, it) }
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -97,7 +97,7 @@ object Notifier {
   private fun actionIntent(context: Context, action: String, key: String, fill: Intent.() -> Unit): PendingIntent {
     val i = Intent(context, NotificationActionReceiver::class.java).apply {
       this.action = action
-      data = Uri.parse("khata://action/$action/$key")
+      data = Uri.parse("pawket://action/$action/$key")
       fill()
     }
     return PendingIntent.getBroadcast(context, key.hashCode(), i, immutable())
@@ -106,13 +106,13 @@ object Notifier {
   private fun replyIntent(context: Context, key: String, fill: Intent.() -> Unit): PendingIntent {
     val i = Intent(context, NotificationActionReceiver::class.java).apply {
       action = NotificationActionReceiver.ACTION_REPLY
-      data = Uri.parse("khata://action/${NotificationActionReceiver.ACTION_REPLY}/$key")
+      data = Uri.parse("pawket://action/${NotificationActionReceiver.ACTION_REPLY}/$key")
       fill()
     }
     return PendingIntent.getBroadcast(context, "reply:$key".hashCode(), i, mutable())
   }
 
-  private fun smallIcon() = R.drawable.khata_ic_notification
+  private fun smallIcon() = R.drawable.pawket_ic_notification
 
   /** One notification per conversation, listing its unread messages. Adds inline Reply for phone numbers only. */
   fun showMessage(context: Context, threadId: Long, address: String, body: String, date: Long, subId: Int = -1) {
@@ -130,11 +130,13 @@ object Notifier {
       unread.forEach { style.addMessage(it.body, it.date, sender) }
     }
 
+    // bank and card alerts lead with what happened; expanding shows the whole message
+    val money = MoneyAlert.headline(address, body)
     val builder = NotificationCompat.Builder(context, CH_MESSAGES)
       .setSmallIcon(smallIcon())
-      .setContentTitle(name)
-      .setContentText(body)
-      .setStyle(style)
+      .setContentTitle(money?.title ?: name)
+      .setContentText(money?.let { listOf(it.detail, name).filter { s -> s.isNotEmpty() }.joinToString(" · ") } ?: body)
+      .setStyle(if (money != null) NotificationCompat.BigTextStyle().bigText(body).setSummaryText(name) else style)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -186,10 +188,10 @@ object Notifier {
     val spaced = if (code.length >= 6) code.chunked(code.length / 2).joinToString(" ") else code
 
     fun views(layout: Int) = RemoteViews(context.packageName, layout).apply {
-      setTextViewText(R.id.khata_otp_code, spaced)
-      setTextViewText(R.id.khata_otp_from, "OTP from $from")
-      setTextViewText(R.id.khata_otp_body, body)
-      setContentDescription(R.id.khata_otp_code, code.toCharArray().joinToString(" "))
+      setTextViewText(R.id.pawket_otp_code, spaced)
+      setTextViewText(R.id.pawket_otp_from, "OTP from $from")
+      setTextViewText(R.id.pawket_otp_body, body)
+      setContentDescription(R.id.pawket_otp_code, code.toCharArray().joinToString(" "))
     }
 
     val n = NotificationCompat.Builder(context, CH_OTP)
@@ -197,8 +199,8 @@ object Notifier {
       .setContentTitle(code)
       .setContentText("OTP from $from")
       .setSubText("OTP")
-      .setCustomContentView(views(R.layout.khata_notification_otp))
-      .setCustomBigContentView(views(R.layout.khata_notification_otp_big))
+      .setCustomContentView(views(R.layout.pawket_notification_otp))
+      .setCustomBigContentView(views(R.layout.pawket_notification_otp_big))
       .setStyle(NotificationCompat.DecoratedCustomViewStyle())
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)

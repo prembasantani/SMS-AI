@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.Manifest
 import android.content.BroadcastReceiver
@@ -120,14 +120,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
   }
 
   companion object {
-    private const val TAG = "KhataSms"
+    private const val TAG = "PawketSms"
     private val REPLY_EXECUTOR = Executors.newSingleThreadExecutor()
     private val RECENT_REPLIES = LinkedHashSet<String>()
 
-    const val ACTION_COPY = "com.prem.khata.sms.COPY"
-    const val ACTION_DELETE = "com.prem.khata.sms.DELETE"
-    const val ACTION_MARK_READ = "com.prem.khata.sms.MARK_READ"
-    const val ACTION_REPLY = "com.prem.khata.sms.REPLY"
+    const val ACTION_COPY = "com.prem.pawket.sms.COPY"
+    const val ACTION_DELETE = "com.prem.pawket.sms.DELETE"
+    const val ACTION_MARK_READ = "com.prem.pawket.sms.MARK_READ"
+    const val ACTION_REPLY = "com.prem.pawket.sms.REPLY"
     const val KEY_REPLY_TEXT = "reply_text"
     const val EXTRA_CODE = "code"
     const val EXTRA_MESSAGE_ID = "messageId"

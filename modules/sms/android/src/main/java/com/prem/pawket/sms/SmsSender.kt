@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.app.Activity
 import android.app.PendingIntent
@@ -17,17 +17,17 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 
 object SmsSender {
-  private const val TAG = "KhataSms"
-  const val ACTION_SENT = "com.prem.khata.sms.SENT"
-  const val ACTION_DELIVERED = "com.prem.khata.sms.DELIVERED"
+  private const val TAG = "PawketSms"
+  const val ACTION_SENT = "com.prem.pawket.sms.SENT"
+  const val ACTION_DELIVERED = "com.prem.pawket.sms.DELIVERED"
   const val EXTRA_URI = "uri"
   const val EXTRA_PART = "part"
   const val EXTRA_PARTS = "parts"
   const val EXTRA_ADDRESS = "address"
   const val EXTRA_ATTEMPT = "attempt"
 
-  private const val PREFS_DELIVERY = "khata_delivery_parts"
-  private const val PREFS_SENT = "khata_sent_parts"
+  private const val PREFS_DELIVERY = "pawket_delivery_parts"
+  private const val PREFS_SENT = "pawket_sent_parts"
   private val inFlightRetries: MutableSet<Long> = Collections.synchronizedSet(HashSet())
   private val attemptSeq = AtomicLong(System.currentTimeMillis() * 1000L)
 
@@ -107,7 +107,7 @@ object SmsSender {
     parts.indices.forEach { i ->
       val sentIntent = Intent(app, SmsSentReceiver::class.java).apply {
         action = ACTION_SENT
-        data = Uri.parse("khata://sent/$key/$attempt/$i")
+        data = Uri.parse("pawket://sent/$key/$attempt/$i")
         uri?.let { putExtra(EXTRA_URI, it.toString()) }
         putExtra(EXTRA_PART, i)
         putExtra(EXTRA_PARTS, parts.size)
@@ -118,7 +118,7 @@ object SmsSender {
 
       val deliveredIntent = Intent(app, SmsDeliveredReceiver::class.java).apply {
         action = ACTION_DELIVERED
-        data = Uri.parse("khata://delivered/$key/$attempt/$i")
+        data = Uri.parse("pawket://delivered/$key/$attempt/$i")
         uri?.let { putExtra(EXTRA_URI, it.toString()) }
         putExtra(EXTRA_PART, i)
         putExtra(EXTRA_PARTS, parts.size)
@@ -208,7 +208,7 @@ class SmsSentReceiver : BroadcastReceiver() {
     }
 
     val errorCode = intent.getIntExtra("errorCode", resultCode)
-    Log.w("KhataSms", "part $part/$parts failed: result=$resultCode error=$errorCode")
+    Log.w("PawketSms", "part $part/$parts failed: result=$resultCode error=$errorCode")
     if (msgId > 0L) {
       val agg = SmsSender.recordSentPart(app, msgId, attempt, part, parts, DeliveryStatus.STATUS_FAILED)
       if (agg == null) return // stale retry attempt
@@ -253,7 +253,7 @@ class SmsDeliveredReceiver : BroadcastReceiver() {
         }
         msg?.status
       } catch (e: Exception) {
-        Log.w("KhataSms", "could not parse delivery PDU", e)
+        Log.w("PawketSms", "could not parse delivery PDU", e)
         null
       }
     } else null

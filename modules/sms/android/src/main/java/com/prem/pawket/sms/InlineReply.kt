@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 /**
  * Pure helpers for Android notification RemoteInput inline reply (zero Android framework deps so

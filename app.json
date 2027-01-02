@@ -1,16 +1,13 @@
 {
   "expo": {
     "name": "Pawket",
-    "slug": "sms-ai",
-    "version": "1.0.0",
+    "slug": "pawket",
+    "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
-    "ios": {
-      "supportsTablet": true
-    },
     "android": {
-      "package": "com.prem.khata",
+      "package": "com.prem.pawket",
       "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#0F3B2E",
@@ -30,7 +27,7 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.VIBRATE",
-        "android.permission.USE_EXACT_ALARM"
+        "android.permission.SCHEDULE_EXACT_ALARM"
       ],
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -57,7 +54,7 @@
           ]
         }
       ],
-      "./plugins/withKhataAndroid",
+      "./plugins/withPawketAndroid",
       [
         "expo-splash-screen",
         {
@@ -72,6 +69,8 @@
         }
       ]
     ],
-    "backgroundColor": "#0F3B2E"
+    "backgroundColor": "#0F3B2E",
+    "scheme": "pawket",
+    "description": "Pawket | AI SMS Finance"
   }
 }

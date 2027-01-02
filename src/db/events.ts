@@ -58,7 +58,7 @@ export function useLive<T>(
         if (my !== seq.current) return;
         setError(e);
         setLoading(false);
-        console.warn('[khata] query failed', e);
+        console.warn('[pawket] query failed', e);
       },
     );
   }, [load]);

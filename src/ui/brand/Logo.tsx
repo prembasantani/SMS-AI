@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 import Svg, { Circle, G, Path } from 'react-native-svg';
 
 import { useTheme } from '../theme';
-import { APP_NAME, BRAND, BUBBLE_PATH, DOT, resolveMarkColors, RUPEE_BARS, RUPEE_BOWL, RUPEE_STROKE } from './logo';
+import { APP_LABEL, APP_NAME, BRAND, BUBBLE_PATH, DOT, resolveMarkColors, RUPEE_BARS, RUPEE_BOWL, RUPEE_STROKE } from './logo';
 
 export interface MarkProps {
   size: number;
@@ -53,7 +53,7 @@ export function Wordmark({ size = 22, testID }: { size?: number; testID?: string
   const tile = size * 1.5;
   const Accent = deco.TitleAccent;
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center' }} testID={testID} accessible accessibilityRole="header" accessibilityLabel={APP_NAME}>
+    <View style={{ flexDirection: 'row', alignItems: 'center' }} testID={testID} accessible accessibilityRole="header" accessibilityLabel={`${APP_NAME}, ${APP_LABEL}`}>
       {/* animal themes: the tile wears the ears, so the logo becomes the mascot's head */}
       {Accent ? (
         <View style={{ position: 'absolute', left: tile * 0.04, top: -tile * 0.3 }} pointerEvents="none">
@@ -64,6 +64,10 @@ export function Wordmark({ size = 22, testID }: { size?: number; testID?: string
         <Mark size={tile * 0.92} bubble={colors.onAccent} glyph={colors.accent} ring={colors.accent} />
       </View>
       <Text style={[fonts.display, { color: colors.onHeader, fontSize: size, marginLeft: 10, letterSpacing: 0.2 }]}>{APP_NAME}</Text>
+      <View style={{ width: 1, height: size * 0.8, backgroundColor: colors.onHeader, opacity: 0.35, marginHorizontal: 8 }} />
+      <Text style={{ color: colors.onHeader, opacity: 0.75, fontSize: size * 0.5, fontWeight: '700', letterSpacing: 0.3, flexShrink: 1 }} numberOfLines={1}>
+        {APP_LABEL}
+      </Text>
     </View>
   );
 }

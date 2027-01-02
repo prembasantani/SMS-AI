@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.content.ContentUris
 import android.content.ContentValues
@@ -9,7 +9,7 @@ import android.util.Log
 
 /** Thin layer over the system SMS provider (the source of truth). */
 object SmsStore {
-  private const val TAG = "KhataSms"
+  private const val TAG = "PawketSms"
 
   const val TYPE_INBOX = Telephony.Sms.MESSAGE_TYPE_INBOX
   const val TYPE_SENT = Telephony.Sms.MESSAGE_TYPE_SENT
@@ -240,6 +240,15 @@ object SmsStore {
       context.contentResolver.update(ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, id), values, null, null)
     } catch (e: Exception) {
       Log.w(TAG, "markRead failed", e)
+    }
+  }
+
+  fun markUnread(context: Context, id: Long) {
+    val values = ContentValues().apply { put(Telephony.Sms.READ, 0) }
+    try {
+      context.contentResolver.update(ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, id), values, null, null)
+    } catch (e: Exception) {
+      Log.w(TAG, "markUnread failed", e)
     }
   }
 

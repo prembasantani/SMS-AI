@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

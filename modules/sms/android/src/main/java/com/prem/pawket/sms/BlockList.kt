@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.content.Context
 
@@ -7,8 +7,9 @@ import android.content.Context
  * "+91 98765 43210" == "09876543210" and "VM-HDFCBK" == "AX-HDFCBK-S" (same Indian header, different route).
  */
 object BlockList {
-  private const val PREFS = "khata_sms"
+  private const val PREFS = "pawket_sms"
   private const val KEY = "blocked_keys"
+  private const val KEY_MUTED = "muted_keys"
 
   fun key(address: String?): String {
     val a = address?.trim().orEmpty()
@@ -30,10 +31,19 @@ object BlockList {
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putStringSet(KEY, keys).apply()
   }
 
-  fun isBlocked(context: Context, address: String?): Boolean {
+  fun setMuted(context: Context, addresses: List<String>) {
+    val keys = addresses.map { key(it) }.filter { it.length > 2 }.toSet()
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putStringSet(KEY_MUTED, keys).apply()
+  }
+
+  fun isMuted(context: Context, address: String?): Boolean = contains(context, KEY_MUTED, address)
+
+  fun isBlocked(context: Context, address: String?): Boolean = contains(context, KEY, address)
+
+  private fun contains(context: Context, pref: String, address: String?): Boolean {
     val k = key(address)
     if (k.length <= 2) return false
-    val keys = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(KEY, emptySet()) ?: emptySet()
+    val keys = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(pref, emptySet()) ?: emptySet()
     return k in keys
   }
 }

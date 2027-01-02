@@ -2,15 +2,15 @@
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { parseRupees } from '../db/ledger';
+import { balanceAt, parseRupees } from '../db/ledger';
 import { accountName, displayAccountIssuer } from './AccountCard';
 import { Button, SectionTitle, Sheet, SheetRow } from './components';
 import { clearUserBalance, clearUserOutstanding, linkCard, mergeAccounts, renameAccount, setUserBalance, setUserOutstanding, unmergeAccount, type AccountBalance, type AccountRowV2 } from './data';
 import { confirm, errorText, info, toast } from './dialogs';
-import { formatPaise } from './format';
+import { formatPaise, monthLabel } from './format';
 import { useTheme } from './theme';
 
-export function BalanceSheet({ account, balance, onClose }: { account: AccountRowV2 | null; balance?: AccountBalance; onClose: () => void }) {
+export function BalanceSheet({ account, balance, monthStart, onClose }: { account: AccountRowV2 | null; balance?: AccountBalance; monthStart?: number; onClose: () => void }) {
   const { colors, fonts, radii } = useTheme();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -18,15 +18,19 @@ export function BalanceSheet({ account, balance, onClose }: { account: AccountRo
     if (account) setText(balance?.source === 'user' && balance.balancePaise != null ? String(balance.balancePaise / 100) : '');
   }, [account, balance]);
   const paise = parseRupees(text);
+  const [fromStart, setFromStart] = useState(false);
+  const at = fromStart && monthStart != null ? monthStart : undefined;
+  const current = !balance ? null : account?.kind === 'credit_card' ? balance.availableLimitPaise ?? null : balanceAt(balance.ledger, balance.anchors, at);
+  const unchanged = paise != null && paise === current;
   const card = account?.kind === 'credit_card';
   const loan = account?.kind === 'loan';
   const title = card ? 'Set available limit' : loan ? 'Set loan balance owed' : 'Set current balance';
 
   const save = async () => {
-    if (!account || paise == null) return;
+    if (!account || paise == null || unchanged) return;
     setBusy(true);
     try {
-      if (await setUserBalance(account.key, paise)) {
+      if (await setUserBalance(account.key, paise, at)) {
         toast(`Balance set to ${formatPaise(paise)}`);
         onClose();
       } else info('Not available yet', 'Setting a balance needs the updated data layer. Try again after updating the app.');
@@ -63,7 +67,8 @@ export function BalanceSheet({ account, balance, onClose }: { account: AccountRo
             onSubmitEditing={() => void save()}
           />
         </View>
-        <Button title="Save balance" icon="checkmark" onPress={() => void save()} disabled={paise == null} busy={busy} style={{ marginTop: 16 }} testID="balance-save" />
+        <AsOf monthStart={monthStart} fromStart={fromStart} onChange={setFromStart} />
+        <Button title={unchanged ? 'Already this amount' : 'Save balance'} icon="checkmark" onPress={() => void save()} disabled={paise == null || unchanged} busy={busy} style={{ marginTop: 16 }} testID="balance-save" />
         {balance?.source === 'user' && account ? (
           <Button
             title="Clear my balance"
@@ -82,7 +87,28 @@ export function BalanceSheet({ account, balance, onClose }: { account: AccountRo
   );
 }
 
-export function OutstandingSheet({ account, balance, onClose }: { account: AccountRowV2 | null; balance?: AccountBalance; onClose: () => void }) {
+/** When the entered amount applies: from now, or as the opening of the month being viewed. */
+function AsOf({ monthStart, fromStart, onChange }: { monthStart?: number; fromStart: boolean; onChange: (v: boolean) => void }) {
+  const { colors } = useTheme();
+  if (monthStart == null) return null;
+  return (
+    <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+      {[false, true].map((v) => (
+        <Button
+          key={String(v)}
+          title={v ? `Opening of ${monthLabel(monthStart)}` : 'As of now'}
+          variant={v === fromStart ? 'tonal' : 'outline'}
+          compact
+          onPress={() => onChange(v)}
+          style={{ flex: 1, borderColor: colors.border }}
+          testID={v ? 'asof-month' : 'asof-now'}
+        />
+      ))}
+    </View>
+  );
+}
+
+export function OutstandingSheet({ account, balance, monthStart, onClose }: { account: AccountRowV2 | null; balance?: AccountBalance; monthStart?: number; onClose: () => void }) {
   const { colors, fonts, radii } = useTheme();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -92,12 +118,16 @@ export function OutstandingSheet({ account, balance, onClose }: { account: Accou
     }
   }, [account, balance]);
   const paise = parseRupees(text);
+  const [fromStart, setFromStart] = useState(false);
+  const at = fromStart && monthStart != null ? monthStart : undefined;
+  const current = balance ? balanceAt(balance.ledger, balance.anchors, at, true) ?? 0 : null;
+  const unchanged = paise != null && paise === current;
 
   const save = async () => {
-    if (!account || paise == null) return;
+    if (!account || paise == null || unchanged) return;
     setBusy(true);
     try {
-      if (await setUserOutstanding(account.key, paise)) {
+      if (await setUserOutstanding(account.key, paise, at)) {
         toast(`Outstanding set to ${formatPaise(paise)}`);
         onClose();
       } else info('Not available yet', 'Setting outstanding needs the updated data layer.');
@@ -129,7 +159,8 @@ export function OutstandingSheet({ account, balance, onClose }: { account: Accou
             onSubmitEditing={() => void save()}
           />
         </View>
-        <Button title="Save outstanding" icon="checkmark" onPress={() => void save()} disabled={paise == null} busy={busy} style={{ marginTop: 16 }} testID="outstanding-save" />
+        <AsOf monthStart={monthStart} fromStart={fromStart} onChange={setFromStart} />
+        <Button title={unchanged ? 'Already this amount' : 'Save outstanding'} icon="checkmark" onPress={() => void save()} disabled={paise == null || unchanged} busy={busy} style={{ marginTop: 16 }} testID="outstanding-save" />
         {balance?.liabilityKind === 'user' && account ? (
           <Button
             title="Clear my outstanding"

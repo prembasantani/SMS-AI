@@ -4,11 +4,11 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import { BackHandler, FlatList, LayoutAnimation, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
-import { deleteThread, hasDemoData, markAllRead, markThreadRead, setBlocked, type ThreadRow } from '../../db/repo';
+import { hasDemoData, markAllRead, markThreadRead, markThreadUnread, setBlocked, setMuted, setThreadFolder, type ThreadFolder, type ThreadRow } from '../../db/repo';
 import { removeDemoData } from '../../db/sync';
 import { Wordmark } from '../brand/Logo';
 import { Avatar, Badge, Button, Empty, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow, TopBar, useCardStyle, type IconName } from '../components';
-import { archiveThread, BUILTIN_TABS, listAllThreadsByTab, supports, swipePrefs, type InboxTab, type MessageGroup, type SwipeAction } from '../data';
+import { BUILTIN_TABS, listAllThreadsByTab, swipePrefs, type InboxTab, type MessageGroup, type SwipeAction } from '../data';
 import { confirm, errorText, info, toast } from '../dialogs';
 import { listTime, splitOtp } from '../format';
 import { GroupSheet } from '../GroupSheet';
@@ -57,7 +57,7 @@ const ThreadItem = memo(
     const radius = card ? radii.card : 0;
     return (
       <EnterView index={index} enabled={enter} style={card ? styles.cardWrap : undefined}>
-        <SwipeRow config={swipe} onAction={(a) => onSwipe(t, a)} radius={radius}>
+        <SwipeRow config={swipe} onAction={(a) => onSwipe(t, a)} radius={radius} unread={unread}>
           <PressableScale
             onPress={() => onOpen(t)}
             onLongPress={() => onLongPress(t)}
@@ -107,6 +107,7 @@ const ThreadItem = memo(
                     style={{ width: 36, height: 36 }}
                   />
                 ) : null}
+                {t.muted ? <Ionicons name="notifications-off-outline" size={15} color={colors.textMuted} style={{ marginRight: 4 }} /> : null}
                 <Badge count={t.unread} />
               </View>
             </View>
@@ -159,6 +160,13 @@ export function MessagesScreen() {
     }, [tab]),
   );
 
+  const [undo, setUndo] = useState<{ key: string; label: string } | null>(null);
+  useEffect(() => {
+    if (!undo) return undefined;
+    const timer = setTimeout(() => setUndo(null), 5000);
+    return () => clearTimeout(timer);
+  }, [undo]);
+
   const open = useCallback((t: ThreadRow) => nav.navigate('Thread', { key: t.key, address: t.address, name: t.name }), [nav]);
   const onLongPress = useCallback((t: ThreadRow) => setAction(t), []);
 
@@ -166,24 +174,22 @@ export function MessagesScreen() {
     try {
       if (kind === 'read') {
         if (t.unread > 0) await markThreadRead(t.key);
-        toast('Marked as read');
+        else await markThreadUnread(t.key);
+        toast(t.unread > 0 ? 'Marked as read' : 'Marked as unread');
+      }
+      if (kind === 'mute') {
+        await setMuted(t.key, !t.muted);
+        toast(t.muted ? `${t.name} unmuted` : `${t.name} muted`);
       }
       if (kind === 'block') {
         await setBlocked(t.key, !t.blocked);
         toast(t.blocked ? `${t.name} unblocked` : `${t.name} blocked`);
       }
-      if (kind === 'archive') {
-        if (await archiveThread(t.key)) {
-          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-          toast('Archived');
-        } else info('Archive', 'Archiving is not available in this build yet.');
-      }
-      if (kind === 'delete') {
-        const ok = await confirm('Delete conversation?', `All ${t.total} messages from ${t.name} will be deleted, with any transactions read from them.`, 'Delete', true);
-        if (ok) {
-          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-          await deleteThread(t.key);
-        }
+      if (kind === 'archive' || kind === 'delete') {
+        const folder: ThreadFolder = kind === 'archive' ? 'archived' : 'deleted';
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        await setThreadFolder(t.key, folder);
+        setUndo({ key: t.key, label: folder === 'archived' ? 'Archived' : 'Moved to Deleted' });
       }
     } catch (e) {
       info('Could not complete', errorText(e));
@@ -338,6 +344,13 @@ export function MessagesScreen() {
         <Ionicons name="create-outline" size={24} color={colors.onAccent} />
       </PressableScale>
 
+      {undo ? (
+        <View style={[styles.undo, { backgroundColor: colors.text }]} testID="undo-bar" accessibilityLiveRegion="polite">
+          <Text style={{ color: colors.bg, flex: 1, fontWeight: '600' }}>{undo.label}</Text>
+          <Button title="Undo" variant="tonal" compact testID="undo-action" onPress={() => { const u = undo; setUndo(null); void setThreadFolder(u.key, null); }} />
+        </View>
+      ) : null}
+
       <Menu
         visible={menuOpen}
         onClose={() => setMenuOpen(false)}
@@ -346,18 +359,17 @@ export function MessagesScreen() {
           { label: spamUnread ? `Spam · ${spamUnread} unread` : 'Spam', icon: 'warning-outline', onPress: () => setTab('spam'), testID: 'menu-spam' },
           { label: 'New group', icon: 'add-circle-outline', onPress: () => setGroupEdit({ group: null }), testID: 'menu-new-group' },
           { label: 'Mark all as read', icon: 'checkmark-done-outline', onPress: () => void markAllRead(), testID: 'menu-mark-all-read' },
+          { label: 'Archived', icon: 'archive-outline', onPress: () => nav.navigate('Folder', { folder: 'archived' }), testID: 'menu-archived' },
+          { label: 'Deleted', icon: 'trash-outline', onPress: () => nav.navigate('Folder', { folder: 'deleted' }), testID: 'menu-deleted' },
           { label: 'Blocked senders', icon: 'ban-outline', onPress: () => nav.navigate('Blocked'), testID: 'menu-blocked' },
           { label: 'Settings', icon: 'settings-outline', onPress: () => nav.navigate('Settings'), testID: 'menu-settings' },
         ]}
       />
 
       <Sheet visible={!!action} onClose={() => setAction(null)} title={action?.name} testID="thread-actions">
-        {action && action.unread > 0 ? (
-          <SheetRow icon="checkmark-done-outline" label="Mark as read" onPress={() => { const t = action; setAction(null); void runAction(t, 'read'); }} testID="action-read" />
-        ) : null}
-        {supports('archiveThread') || supports('setArchived') ? (
-          <SheetRow icon="archive-outline" label="Archive" onPress={() => { const t = action!; setAction(null); void runAction(t, 'archive'); }} testID="action-archive" />
-        ) : null}
+        <SheetRow icon={action?.unread ? 'checkmark-done-outline' : 'mail-unread-outline'} label={action?.unread ? 'Mark as read' : 'Mark as unread'} onPress={() => { const t = action!; setAction(null); void runAction(t, 'read'); }} testID="action-read" />
+        <SheetRow icon="archive-outline" label="Archive" onPress={() => { const t = action!; setAction(null); void runAction(t, 'archive'); }} testID="action-archive" />
+        <SheetRow icon={action?.muted ? 'notifications-outline' : 'notifications-off-outline'} label={action?.muted ? 'Unmute' : 'Mute notifications'} onPress={() => { const t = action!; setAction(null); void runAction(t, 'mute'); }} testID="action-mute" />
         <SheetRow
           icon={action?.blocked ? 'checkmark-circle-outline' : 'ban-outline'}
           label={action?.blocked ? 'Unblock sender' : 'Block sender'}
@@ -391,6 +403,7 @@ const styles = StyleSheet.create({
   rowTop: { flexDirection: 'row', alignItems: 'center', minHeight: 24 },
   name: { flex: 1, fontSize: 16, marginRight: 8 },
   preview: { flex: 1, fontSize: 14, marginRight: 6 },
+  undo: { position: 'absolute', left: 12, right: 92, bottom: 22, borderRadius: 14, paddingLeft: 16, paddingRight: 8, minHeight: 52, flexDirection: 'row', alignItems: 'center' },
   fab: {
     position: 'absolute',
     right: 18,

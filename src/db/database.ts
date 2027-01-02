@@ -4,7 +4,7 @@ import { MIGRATIONS } from './schema';
 
 export type Db = SQLite.SQLiteDatabase;
 
-const DB_NAME = 'khata.db';
+const DB_NAME = 'pawket.db';
 
 let dbPromise: Promise<Db> | null = null;
 let dbInstance: Db | null = null;

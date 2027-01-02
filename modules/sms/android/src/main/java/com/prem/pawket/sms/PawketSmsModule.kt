@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.Manifest
 import android.app.Activity
@@ -31,7 +31,7 @@ class GetMessagesOptions : Record {
   @Field val limit: Int = 500
 }
 
-class KhataSmsModule : Module() {
+class PawketSmsModule : Module() {
   /** A pending SMS-role request. detailed = requestDefaultSmsAppDetailed (string result). */
   private class RoleRequest(val promise: Promise, val detailed: Boolean, val startedAt: Long)
 
@@ -41,17 +41,17 @@ class KhataSmsModule : Module() {
     get() = appContext.reactContext?.applicationContext ?: throw CodedException("E_NO_CONTEXT", "React context is not available", null)
 
   override fun definition() = ModuleDefinition {
-    Name("KhataSms")
+    Name("PawketSms")
 
     Events(Bridge.EVENT_RECEIVED, Bridge.EVENT_CHANGED, Bridge.EVENT_LAUNCH)
 
     OnCreate {
-      Bridge.attach(this@KhataSmsModule)
+      Bridge.attach(this@PawketSmsModule)
       appContext.reactContext?.let { Notifier.ensureChannels(it) }
     }
 
     OnDestroy {
-      Bridge.detach(this@KhataSmsModule)
+      Bridge.detach(this@PawketSmsModule)
     }
 
     AsyncFunction("isDefaultSmsApp") {
@@ -62,7 +62,7 @@ class KhataSmsModule : Module() {
       startRoleRequest(promise, detailed = false)
     }.runOnQueue(Queues.MAIN)
 
-    /** 'granted' | 'denied' | 'restricted' | 'unavailable'. See classifyRoleRefusal. */
+    /** 'granted' | 'denied' | 'unavailable' */
     AsyncFunction("requestDefaultSmsAppDetailed") { promise: Promise ->
       startRoleRequest(promise, detailed = true)
     }.runOnQueue(Queues.MAIN)
@@ -75,12 +75,7 @@ class KhataSmsModule : Module() {
       }
     }
 
-    /** 'restricted' | 'allowed' | 'not_applicable' | 'unknown' (Android 15+ restricted settings). */
-    AsyncFunction("getRestrictedSettingsState") {
-      RestrictedSettings.state(context).js
-    }
-
-    /** Settings > Apps > this app (App info), where "⋮ > Allow restricted settings" and Permissions live. */
+    /** Settings > Apps > this app (App info), where Permissions live. */
     AsyncFunction("openAppDetails") {
       val ctx = context
       val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
@@ -242,6 +237,15 @@ class KhataSmsModule : Module() {
       BlockList.set(context, addresses)
     }
 
+    AsyncFunction("setMutedSenders") { addresses: List<String> ->
+      BlockList.setMuted(context, addresses)
+    }
+
+    AsyncFunction("markMessageUnread") { messageId: String ->
+      val id = messageId.toLongOrNull() ?: return@AsyncFunction
+      SmsStore.markUnread(context, id)
+    }
+
     AsyncFunction("scheduleNotification") { id: String, atMillis: Double, title: String, body: String ->
       Scheduler.schedule(context, id, atMillis.toLong(), title, body)
     }
@@ -329,20 +333,8 @@ class KhataSmsModule : Module() {
       r.promise.resolve(if (isDefault) "granted" else "denied")
       return
     }
-    r.promise.resolve(classifyRoleRefusal(ctx, SystemClock.elapsedRealtime() - r.startedAt))
+    r.promise.resolve("denied")
   }
-
-  /**
-   * The role request came back without the role. 'restricted' when Android 15+ restricted settings
-   * block it: the app op says so (the system's "Restricted setting" dialog also marks it), or the
-   * state is unreadable and the request returned too fast for a person to have answered a dialog.
-   */
-  private fun classifyRoleRefusal(ctx: Context, elapsedMs: Long): String =
-    when (RestrictedSettings.state(ctx)) {
-      RestrictedSettings.State.RESTRICTED -> "restricted"
-      RestrictedSettings.State.UNKNOWN -> if (elapsedMs < FAST_RESULT_MS) "restricted" else "denied"
-      else -> "denied"
-    }
 
   private fun rationale(activity: Activity, permission: String): Boolean =
     try {
@@ -362,7 +354,7 @@ class KhataSmsModule : Module() {
 
   /**
    * Per group: 'granted' if every permission is granted, else 'blocked' if any permission can no
-   * longer be asked for (or Android 15+ restricted settings block SMS), else 'denied'.
+   * longer be asked for, else 'denied'.
    * A denied permission is blocked when no rationale shows now and either it showed before this
    * request (the user just denied it a second time) or we asked before (the system skipped the dialog).
    */
@@ -370,7 +362,6 @@ class KhataSmsModule : Module() {
     val ctx = appContext.reactContext
     val activity = appContext.currentActivity
     val asked = ctx?.let { askedPrefs(it) }
-    var smsRestricted: Boolean? = null
     return RUNTIME_GROUPS.mapValues { (group, perms) ->
       if (group == "notifications" && Build.VERSION.SDK_INT < 33) {
         val on = ctx?.let { NotificationManagerCompat.from(it).areNotificationsEnabled() } ?: false
@@ -378,11 +369,6 @@ class KhataSmsModule : Module() {
       }
       val denied = perms.filter { !granted(it) }
       if (denied.isEmpty()) return@mapValues "granted"
-      if (group == "sms" && ctx != null) {
-        val restricted = smsRestricted ?: (RestrictedSettings.state(ctx) == RestrictedSettings.State.RESTRICTED)
-        smsRestricted = restricted
-        if (restricted) return@mapValues "blocked"
-      }
       val blocked = denied.any { p ->
         val now = activity?.let { rationale(it, p) } ?: false
         !now && (before[p] == true || asked?.getBoolean(p, false) == true)
@@ -394,10 +380,7 @@ class KhataSmsModule : Module() {
   companion object {
     private const val REQUEST_ROLE = 0x4B48 // "KH"
 
-    /** A role request answered faster than this was not shown to the user. */
-    private const val FAST_RESULT_MS = 400L
-
-    private const val PREFS_ASKED = "khata_permissions_asked"
+    private const val PREFS_ASKED = "pawket_permissions_asked"
     private const val POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS"
 
     /** Keys are the JS result keys. POST_NOTIFICATIONS is a runtime permission only on 33+. */

@@ -192,6 +192,10 @@ export function isPending(text: string): boolean {
   return PENDING_RE.test(text) && !REVERSAL_DONE_RE.test(text);
 }
 
+const PAID_FROM_OWN_RE = /\bfrom\s+(?:your|ur)\s+(?:[A-Za-z]+\s+){0,2}(?:a\/c|acct|ac|account)\b/i;
+const OWN_CREDITED_RE =
+  /\b(?:credited|deposited|received|added|refunded|reversed)\s+(?:back\s+)?(?:to|in|into)\s+(?:your|ur)\b|\b(?:your|ur)\s+[^.;]{0,40}?(?:a\/c|acct|account|card)[^.;]{0,24}?\b(?:is|has\s+been|was)\s+credited\b/i;
+
 /** Direction + amount of a completed money movement, or null. `text` should be footer-stripped. */
 export function parseTxnCore(text: string, cardPaymentWording: boolean): TxnCore | null {
   if (isPending(text)) return null;
@@ -200,6 +204,8 @@ export function parseTxnCore(text: string, cardPaymentWording: boolean): TxnCore
   if (d < 0 && c < 0) return null;
   let direction: Direction = d >= 0 && (c < 0 || d < c) ? 'debit' : 'credit';
   if (cardPaymentWording) direction = 'credit';
+  // "customer XXXX has been credited ... from your a/c": the payee got it, our account paid
+  else if (direction === 'credit' && PAID_FROM_OWN_RE.test(text) && !OWN_CREDITED_RE.test(text)) direction = 'debit';
   const verbIndex = direction === 'debit' ? d : c;
 
   const amounts = findAmounts(text);
@@ -240,7 +246,7 @@ export function parseTxnCore(text: string, cardPaymentWording: boolean): TxnCore
 
 export const ATM_RE = /\b(?:atm|cash\s+withdrawal|cash\s+wdl|atm\s+wdl|nfs\s*\/?\s*wdl|cash\s+withdrawn|withdrawn\s+at|atw|cwdr|micro\s*atm|aeps\s+withdrawal)\b/i;
 export const CARD_PAYMENT_RE =
-  /\b(?:payment\s+(?:of\s+)?(?:rs\.?|inr|₹)?\s*[\d,.]*\s*(?:has\s+been\s+|is\s+|was\s+)?(?:received|credited|processed|successful|posted)|thank\s+you\s+for\s+(?:your\s+|the\s+)?payment|(?:we\s+have\s+)?received\s+(?:your\s+|a\s+)?payment|received\s+towards|credited\s+to\s+your\s+(?:\w+\s+){0,3}(?:credit\s+)?card|payment\s+received)\b/i;
+  /\b(?:payment\s+(?:of\s+)?(?:rs\.?|inr|₹)?\s*[\d,.]*\s*(?:has\s+been\s+|is\s+|was\s+)?(?:received|credited|processed|successful|posted)|thank\s+you\s+for\s+(?:your\s+|the\s+)?payment|(?:we\s+have\s+)?received\s+(?:your\s+|a\s+)?payment|received\s+towards|payment\s+of\s+(?:rs\.?|inr|₹)\s*[\d,]+(?:\.\d+)?\s+(?:for|towards|on|to)\s+[^.;]{0,60}?(?:has\s+been|is|was)\s+(?:successfully\s+)?(?:received|credited)|credited\s+to\s+your\s+(?:\w+\s+){0,3}(?:credit\s+)?card|payment\s+received)\b/i;
 export const CARD_BILL_PAID_RE =
   /\b(?:credit\s*card\s*(?:bill\s*)?(?:payment|pymt|pmt)|cc\s*(?:bill\s*)?(?:payment|pymt|pmt|bill)|card\s*bill\s*payment|towards\s+(?:your\s+)?(?:\w+\s+){0,3}credit\s+card|to\s+(?:your\s+)?(?:\w+\s+){0,3}credit\s+card|cred\s*club|\bcred\b|billdesk\s*[\/\-*]?\s*(?:cc|card)|amex\s*card\s*payment)\b/i;
 export const OWN_TRANSFER_RE =

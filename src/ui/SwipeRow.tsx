@@ -15,13 +15,16 @@ import { onColor } from './themes';
 
 export const SWIPE_META: Record<SwipeAction, { label: string; icon: IconName }> = {
   delete: { label: 'Delete', icon: 'trash-outline' },
-  read: { label: 'Mark as read', icon: 'checkmark-done-outline' },
+  read: { label: 'Read / unread', icon: 'checkmark-done-outline' },
+  mute: { label: 'Mute', icon: 'notifications-off-outline' },
   archive: { label: 'Archive', icon: 'archive-outline' },
   block: { label: 'Block', icon: 'ban-outline' },
   none: { label: 'None', icon: 'remove-outline' },
 };
 
 const DEFAULT_ROW_WIDTH = 380;
+/** how far a row must travel to act: a short pull, longer for delete */
+const threshold = (a: SwipeAction, width: number) => Math.round(width * (a === 'delete' || a === 'block' ? 0.24 : 0.16));
 
 export interface SwipeConfig {
   /** action when the row is swiped to the left */
@@ -36,12 +39,15 @@ export const SwipeRow = memo(function SwipeRow({
   children,
   style,
   radius = 0,
+  unread = false,
 }: {
   config: SwipeConfig;
   onAction: (action: SwipeAction) => void;
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   radius?: number;
+  /** the row has unread messages: the read action reads it, otherwise it marks it unread */
+  unread?: boolean;
 }) {
   const { colors } = useTheme();
   const tx = useRef(new Animated.Value(0)).current;
@@ -52,15 +58,16 @@ export const SwipeRow = memo(function SwipeRow({
   act.current = onAction;
 
   const colorOf = (a: SwipeAction) => (a === 'delete' || a === 'block' ? colors.danger : a === 'read' ? colors.success : colors.primary);
-  // Right-swipe (e.g. Mark read) feels light at ~15% of row width; destructive left-swipe stays safer at ~23%.
-  const rightThreshold = Math.max(48, Math.round(rowW.current * 0.15));
-  const leftThreshold = config.left === 'delete' ? Math.max(76, Math.round(rowW.current * 0.23)) : Math.max(48, Math.round(rowW.current * 0.15));
+  const rightThreshold = threshold(config.right, rowW.current);
+  const leftThreshold = threshold(config.left, rowW.current);
+  const metaOf = (a: SwipeAction) => (a === 'read' && !unread ? { label: 'Mark as unread', icon: 'mail-unread-outline' as IconName } : SWIPE_META[a]);
 
   const pan = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (_, g) => {
-          if (Math.abs(g.dx) < 10 || Math.abs(g.dx) < Math.abs(g.dy) * 1.5) return false;
+          // claim early, before the list's vertical scroll takes a slightly diagonal thumb swipe
+          if (Math.abs(g.dx) < 6 || Math.abs(g.dx) <= Math.abs(g.dy)) return false;
           return g.dx > 0 ? cfg.current.right !== 'none' : cfg.current.left !== 'none';
         },
         onPanResponderTerminationRequest: () => false,
@@ -68,25 +75,14 @@ export const SwipeRow = memo(function SwipeRow({
           const isRight = g.dx > 0;
           const allowed = isRight ? cfg.current.right !== 'none' : cfg.current.left !== 'none';
           if (!allowed) return tx.setValue(0);
-          const limit = isRight
-            ? Math.max(48, Math.round(rowW.current * 0.15))
-            : cfg.current.left === 'delete'
-              ? Math.max(76, Math.round(rowW.current * 0.23))
-              : Math.max(48, Math.round(rowW.current * 0.15));
-          const d = Math.abs(g.dx);
-          const eased = d <= limit ? d : limit + (d - limit) * 0.45;
-          tx.setValue(Math.sign(g.dx) * eased);
+          // the row follows the finger one to one, all the way across
+          tx.setValue(g.dx);
         },
         onPanResponderRelease: (_, g) => {
           const isRight = g.dx > 0;
           const action = isRight ? cfg.current.right : cfg.current.left;
-          const limit = isRight
-            ? Math.max(48, Math.round(rowW.current * 0.15))
-            : action === 'delete'
-              ? Math.max(76, Math.round(rowW.current * 0.23))
-              : Math.max(48, Math.round(rowW.current * 0.15));
-          const velFired = action === 'delete' ? Math.abs(g.dx) > 48 && Math.abs(g.vx) > 0.8 : Math.abs(g.dx) > 30 && Math.abs(g.vx) > 0.45;
-          const fired = action !== 'none' && (Math.abs(g.dx) >= limit || velFired);
+          const flick = Math.abs(g.dx) > 24 && Math.abs(g.vx) > (action === 'delete' ? 0.8 : 0.3) && g.vx * g.dx > 0;
+          const fired = action !== 'none' && (Math.abs(g.dx) >= threshold(action, rowW.current) || flick);
           Animated.spring(tx, { toValue: 0, useNativeDriver: NATIVE, damping: 20, stiffness: 210 }).start();
           if (fired) act.current(action);
         },
@@ -99,7 +95,7 @@ export const SwipeRow = memo(function SwipeRow({
   const leftAct = config.left;
   const actions = [rightAct, leftAct]
     .filter((a, i, all) => a !== 'none' && all.indexOf(a) === i)
-    .map((a) => ({ name: a, label: SWIPE_META[a].label }));
+    .map((a) => ({ name: a, label: metaOf(a).label }));
 
   return (
     <View style={style} onLayout={(e) => { const w = e.nativeEvent.layout.width; if (w > 0) rowW.current = w; }}>
@@ -114,7 +110,7 @@ export const SwipeRow = memo(function SwipeRow({
             ]}
           >
             <Animated.View style={{ transform: [{ scale: tx.interpolate({ inputRange: [0, rightThreshold, rightThreshold + 18], outputRange: [0.65, 1.05, 1.18], extrapolate: 'clamp' }) }] }}>
-              <Ionicons name={SWIPE_META[rightAct].icon} size={24} color={onColor(colorOf(rightAct))} />
+              <Ionicons name={metaOf(rightAct).icon} size={24} color={onColor(colorOf(rightAct))} />
             </Animated.View>
           </Animated.View>
         ) : null}
@@ -127,7 +123,7 @@ export const SwipeRow = memo(function SwipeRow({
             ]}
           >
             <Animated.View style={{ transform: [{ scale: tx.interpolate({ inputRange: [-leftThreshold - 18, -leftThreshold, 0], outputRange: [1.18, 1.05, 0.65], extrapolate: 'clamp' }) }] }}>
-              <Ionicons name={SWIPE_META[leftAct].icon} size={24} color={onColor(colorOf(leftAct))} />
+              <Ionicons name={metaOf(leftAct).icon} size={24} color={onColor(colorOf(leftAct))} />
             </Animated.View>
           </Animated.View>
         ) : null}

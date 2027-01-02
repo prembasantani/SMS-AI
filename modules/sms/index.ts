@@ -1,5 +1,5 @@
 /**
- * SMS AI SMS module. Android: native Kotlin module "KhataSms". Web / iOS / Expo Go / tests: a
+ * Pawket SMS module. Android: native Kotlin module "PawketSms". Web / iOS / Expo Go / tests: a
  * stub where isAvailable() is false, reads return empty and writes are no-ops. Nothing here
  * throws at import time.
  */
@@ -9,7 +9,6 @@ import { Platform } from 'react-native';
 import type {
   DefaultSmsResult,
   DeviceSms,
-  RestrictedSettingsState,
   RuntimePermissionsResult,
   SimInfo,
   SmsModule,
@@ -35,20 +34,14 @@ export interface SmsModuleExtras {
   onMessagesChanged(listener: () => void): () => void;
   /** Opens system Default apps settings (use when the role prompt no longer appears). */
   openDefaultAppsSettings(): Promise<void>;
-  /**
-   * Android 15+ restricted-settings state for this install, without showing anything. Use it to pick
-   * the right help text (e.g. on the "SMS access needed" screen) before or after a request.
-   */
-  getRestrictedSettingsState(): Promise<RestrictedSettingsState>;
 }
 
 type Subscription = { remove(): void };
 
-interface NativeKhataSms {
+interface NativePawketSms {
   isDefaultSmsApp(): Promise<boolean>;
   requestDefaultSmsApp(): Promise<boolean>;
   requestDefaultSmsAppDetailed(): Promise<DefaultSmsResult>;
-  getRestrictedSettingsState(): Promise<RestrictedSettingsState>;
   openDefaultAppsSettings(): Promise<void>;
   openAppDetails(): Promise<void>;
   requestPermissions(): Promise<boolean>;
@@ -62,16 +55,18 @@ interface NativeKhataSms {
   getSims(): Promise<SimInfo[]>;
   lookupContacts(addresses: string[]): Promise<Record<string, string>>;
   setBlockedSenders(addresses: string[]): Promise<void>;
+  setMutedSenders(addresses: string[]): Promise<void>;
+  markMessageUnread(messageId: string): Promise<void>;
   scheduleNotification(id: string, atMillis: number, title: string, body: string): Promise<void>;
   cancelNotification(id: string): Promise<void>;
   consumeLaunchTarget(): LaunchTarget | null;
   addListener(event: string, listener: (payload: unknown) => void): Subscription;
 }
 
-function loadNative(): NativeKhataSms | null {
+function loadNative(): NativePawketSms | null {
   if (Platform.OS !== 'android') return null;
   try {
-    return requireOptionalNativeModule<NativeKhataSms>('KhataSms');
+    return requireOptionalNativeModule<NativePawketSms>('PawketSms');
   } catch {
     return null;
   }
@@ -135,6 +130,12 @@ const Sms: SmsModule & SmsModuleExtras = {
   setBlockedSenders: async (addresses) => {
     if (native) await native.setBlockedSenders(addresses);
   },
+  setMutedSenders: async (addresses) => {
+    if (native) await native.setMutedSenders(addresses);
+  },
+  markMessageUnread: async (messageId) => {
+    if (native) await native.markMessageUnread(String(messageId));
+  },
   scheduleNotification: async (id, atMillis, title, body) => {
     if (native) await native.scheduleNotification(id, Math.floor(atMillis), title, body);
   },
@@ -150,7 +151,6 @@ const Sms: SmsModule & SmsModuleExtras = {
   openDefaultAppsSettings: async () => {
     if (native) await native.openDefaultAppsSettings();
   },
-  getRestrictedSettingsState: async () => (native ? native.getRestrictedSettingsState() : 'not_applicable'),
 };
 
 export default Sms;

@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 import android.app.Activity
 import android.content.Intent
@@ -46,9 +46,9 @@ class ComposeActivity : Activity() {
   }
 
   companion object {
-    const val ACTION_OPEN = "com.prem.khata.sms.OPEN"
-    const val EXTRA_THREAD_ID = "com.prem.khata.sms.THREAD_ID"
-    const val EXTRA_ADDRESS = "com.prem.khata.sms.ADDRESS"
+    const val ACTION_OPEN = "com.prem.pawket.sms.OPEN"
+    const val EXTRA_THREAD_ID = "com.prem.pawket.sms.THREAD_ID"
+    const val EXTRA_ADDRESS = "com.prem.pawket.sms.ADDRESS"
     private const val MAX_BODY = 10_000
   }
 }

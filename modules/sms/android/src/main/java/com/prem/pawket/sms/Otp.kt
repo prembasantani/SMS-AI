@@ -1,4 +1,4 @@
-package com.prem.khata.sms
+package com.prem.pawket.sms
 
 /**
  * Conservative one-time-code finder. Returns null unless the text has an OTP keyword AND a

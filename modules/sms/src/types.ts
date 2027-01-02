@@ -36,20 +36,9 @@ export type RuntimePermissionsResult = Record<PermissionGroup, PermissionState>;
  * Result of requestDefaultSmsAppDetailed():
  * - 'granted': this app is now the default SMS app
  * - 'denied': the user declined, or Android no longer shows the prompt (offer openDefaultAppsSettings())
- * - 'restricted': Android 15+ restricted settings blocked it. Guide: openAppDetails() > ⋮ >
- *   "Allow restricted settings" > come back > retry. The ⋮ item only exists after this blocked attempt.
  * - 'unavailable': this device cannot have a default SMS app (no telephony), or not Android
  */
-export type DefaultSmsResult = 'granted' | 'denied' | 'restricted' | 'unavailable';
-
-/**
- * Android 15+ restricted settings for this install:
- * - 'restricted': SMS permissions and the SMS role are blocked until "Allow restricted settings"
- * - 'allowed': the user allowed restricted settings
- * - 'not_applicable': below Android 15, preinstalled, TV/car, or not Android
- * - 'unknown': Android 15+ but the state could not be determined (depends on the phone maker)
- */
-export type RestrictedSettingsState = 'restricted' | 'allowed' | 'not_applicable' | 'unknown';
+export type DefaultSmsResult = 'granted' | 'denied' | 'unavailable';
 
 export interface SmsModule {
   isAvailable(): boolean;
@@ -80,6 +69,8 @@ export interface SmsModule {
   getSims(): Promise<SimInfo[]>;
   lookupContacts(addresses: string[]): Promise<Record<string, string>>;
   /** Addresses whose incoming messages are stored but do not notify. Persisted natively. */
+  setMutedSenders(addresses: string[]): Promise<void>;
+  markMessageUnread(messageId: string): Promise<void>;
   setBlockedSenders(addresses: string[]): Promise<void>;
   /** Local notification at a time (reminders, budget alerts). atMillis <= now fires immediately. */
   scheduleNotification(id: string, atMillis: number, title: string, body: string): Promise<void>;
