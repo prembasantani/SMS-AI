@@ -13,9 +13,12 @@ import {
 } from '../../db/ledger';
 import {
   categoryTxns,
+  deleteAdjustment,
   getAccount,
+  isDeletableAdjustment,
   listAccounts,
   listAuditForAccount,
+  previewDeleteAdjustment,
   statement,
   statementBetween,
   toLedger,
@@ -23,13 +26,15 @@ import {
 } from '../../db/repo';
 import { AccountCard, debitCardTitle, displayAccountIssuer } from '../AccountCard';
 import { BalanceSheet, ClubAccountsSheet, OutstandingSheet, RenameAccountSheet } from '../AccountSheets';
-import { Button, categoryOf, CategoryIcon, Empty, IconButton, Ionicons, Notice, SectionTitle, useCardStyle } from '../components';
+import { Button, categoryOf, CategoryIcon, Empty, IconButton, Ionicons, Notice, SectionTitle, Sheet, SheetRow, useBottomInset, useCardStyle } from '../components';
 import { accountBalances, isAutoMatched, unassigned, type AccountRowV2, type TxnRowV2 } from '../data';
+import { confirm, errorText, info, toast } from '../dialogs';
 import { formatPaise, monthLabel, stamp } from '../format';
 import { EnterView, useEntranceGate } from '../motion';
 import type { RootProps } from '../navTypes';
 import { useTheme } from '../theme';
 import { TxnSheet } from '../TxnSheet';
+import { RecalculateSheet } from '../RecalculateSheet';
 import { MonthSwitcher } from './Money';
 
 /** Small "auto" mark: the parser picked this account itself (by suffix or as the only candidate). Tap to change. */
@@ -90,10 +95,55 @@ const TxnItem = memo(function TxnItem({ t, onPress, showAccountHint, enter, inde
   );
 });
 
+async function confirmAndDeleteAdjustment(auditId: string): Promise<boolean> {
+  const preview = await previewDeleteAdjustment(auditId);
+  if (!preview) {
+    info('Cannot delete', 'Only your own balance, limit or outstanding adjustments can be deleted here.');
+    return false;
+  }
+  const what =
+    preview.family === 'outstanding'
+      ? 'card outstanding'
+      : preview.isCard
+        ? 'available limit'
+        : 'balance';
+  const entryAmt = preview.audit.after_paise != null ? formatPaise(preview.audit.after_paise) : 'this adjustment';
+  const resultText =
+    preview.resultingPaise != null
+      ? `Your ${what} will go back to ${formatPaise(preview.resultingPaise)}${
+          preview.resultingSource === 'user'
+            ? ' (from your remaining adjustment).'
+            : preview.resultingSource === 'bank'
+              ? ' (from bank SMS).'
+              : ' (estimated from SMS).'
+        }`
+      : `Your ${what} will go back to the SMS calculation.`;
+  const ok = await confirm(
+    'Delete adjustment?',
+    `Remove your ${what} correction of ${entryAmt}?\n\n${resultText}\n\nOther adjustments stay. History keeps one line noting it was removed.`,
+    'Delete adjustment',
+    true,
+  );
+  if (!ok) return false;
+  try {
+    const deleted = await deleteAdjustment(auditId);
+    if (deleted) {
+      toast('Adjustment deleted');
+      return true;
+    }
+    info('Could not delete', 'This adjustment was already removed.');
+    return false;
+  } catch (e) {
+    info('Could not delete', errorText(e));
+    return false;
+  }
+}
+
 export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   const { accountKey } = route.params;
   const { colors, fonts } = useTheme();
   const cardStyle = useCardStyle();
+  const bottomPad = useBottomInset(24);
   const [offset, setOffset] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [txnId, setTxnId] = useState<string | null>(null);
@@ -102,6 +152,8 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   const [settingOut, setSettingOut] = useState(false);
   const [clubOpen, setClubOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [selectedAudit, setSelectedAudit] = useState<AuditRow | null>(null);
+  const [recalcOpen, setRecalcOpen] = useState(false);
   const gate = useEntranceGate(`${accountKey}:${offset}`);
   const range = monthRange(Date.now(), offset);
 
@@ -146,7 +198,14 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   }, [isCash, balance, isCard, range.start, range.end]);
 
   const monthAudits = useMemo(
-    () => (allAudits ?? []).filter((a) => a.created_at >= range.start && a.created_at < range.end),
+    () =>
+      (allAudits ?? []).filter(
+        (a) =>
+          a.created_at >= range.start &&
+          a.created_at < range.end &&
+          a.kind !== 'balance_removed' &&
+          a.kind !== 'outstanding_removed',
+      ),
     [allAudits, range.start, range.end],
   );
   const timeline = useMemo(() => buildAccountTimeline(rows ?? [], monthAudits), [rows, monthAudits]);
@@ -179,13 +238,17 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
       <FlatList
         data={visibleTimeline}
         keyExtractor={(it) => it.key}
+        contentContainerStyle={{ paddingBottom: bottomPad }}
         renderItem={({ item, index }) =>
           item.kind === 'txn' ? (
             <TxnItem t={item.txn} onPress={setTxnId} enter={gate(index)} index={index} />
           ) : (
             <AuditTimelineItem
               row={item.audit}
-              onPress={() => navigation.navigate('Activity', { accountKey: isCash ? CASH_ACCOUNT_KEY : accountKey })}
+              onPress={() => {
+                if (isDeletableAdjustment(item.audit)) setSelectedAudit(item.audit);
+                else navigation.navigate('Activity', { accountKey: isCash ? CASH_ACCOUNT_KEY : accountKey });
+              }}
             />
           )
         }
@@ -264,6 +327,17 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
                     <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
                   </Pressable>
                 </View>
+                <Pressable
+                  onPress={() => setRecalcOpen(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Recalculate this account from stored SMS"
+                  testID="statement-recalculate"
+                  style={[styles.activityLink, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                >
+                  <Ionicons name="refresh-outline" size={18} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }}>Recalculate</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                </Pressable>
               </>
             ) : null}
             {isCash ? (
@@ -428,10 +502,43 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
         testID="statement-list"
       />
       <TxnSheet txnId={txnId} onClose={() => setTxnId(null)} />
+      <Sheet visible={!!selectedAudit} onClose={() => setSelectedAudit(null)} title="Balance adjustment" testID="adjustment-sheet">
+        {selectedAudit ? (
+          <>
+            <SheetRow
+              icon="trash-outline"
+              label="Delete adjustment"
+              sub="Reverts to SMS calculation and clears your saved value"
+              destructive
+              testID="adjustment-delete"
+              onPress={() => {
+                const id = selectedAudit.id;
+                setSelectedAudit(null);
+                void confirmAndDeleteAdjustment(id);
+              }}
+            />
+            <SheetRow
+              icon="time-outline"
+              label="View history"
+              testID="adjustment-view-history"
+              onPress={() => {
+                setSelectedAudit(null);
+                navigation.navigate('Activity', { accountKey: isCash ? CASH_ACCOUNT_KEY : accountKey });
+              }}
+            />
+          </>
+        ) : null}
+      </Sheet>
       <BalanceSheet monthStart={range.start} account={setting && account ? account : null} balance={balance} onClose={() => setSetting(false)} />
       <OutstandingSheet monthStart={range.start} account={settingOut && account ? account : null} balance={balance} onClose={() => setSettingOut(false)} />
       <RenameAccountSheet account={renameOpen && account ? account : null} onClose={() => setRenameOpen(false)} />
       <ClubAccountsSheet account={clubOpen && account ? account : null} allAccounts={allAccounts ?? []} onClose={() => setClubOpen(false)} />
+      <RecalculateSheet
+        visible={recalcOpen && !!account}
+        accountKey={account?.key ?? null}
+        accountLabel={account ? `${displayAccountIssuer(account)}${account.last ? ` ••${account.last}` : ''}` : null}
+        onClose={() => setRecalcOpen(false)}
+      />
     </View>
   );
 }
@@ -439,6 +546,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
 export function CategoryScreen({ route, navigation }: RootProps<'Category'>) {
   const { categoryId, monthStart } = route.params;
   const { colors, fonts } = useTheme();
+  const bottomPad = useBottomInset(24);
   const [txnId, setTxnId] = useState<string | null>(null);
   const range = monthRange(monthStart);
   const { data: rows } = useLive(() => categoryTxns(categoryId, range.start, range.end), [categoryId, range.start], ['money']);
@@ -452,6 +560,7 @@ export function CategoryScreen({ route, navigation }: RootProps<'Category'>) {
       <FlatList
         data={rows ?? []}
         keyExtractor={(t) => t.id}
+        contentContainerStyle={{ paddingBottom: bottomPad }}
         renderItem={({ item }) => <TxnItem t={item} onPress={setTxnId} />}
         ListHeaderComponent={
           <Text style={[fonts.heading, { color: colors.text, fontSize: 18, margin: 16, letterSpacing: 0 }]}>
@@ -468,6 +577,7 @@ export function CategoryScreen({ route, navigation }: RootProps<'Category'>) {
 /** Transactions no account could be picked for. Quiet by design: fix them if you want, nothing nags. */
 export function NeedsReviewScreen() {
   const { colors } = useTheme();
+  const bottomPad = useBottomInset(24);
   const [txnId, setTxnId] = useState<string | null>(null);
   const { data: rows } = useLive(unassigned, [], ['money']);
   return (
@@ -475,6 +585,7 @@ export function NeedsReviewScreen() {
       <FlatList
         data={rows ?? []}
         keyExtractor={(t) => t.id}
+        contentContainerStyle={{ paddingBottom: bottomPad }}
         renderItem={({ item }) => <TxnItem t={item} showAccountHint onPress={setTxnId} />}
         ListHeaderComponent={
           <Text style={{ color: colors.textMuted, fontSize: 13, lineHeight: 19, margin: 16 }}>
@@ -489,6 +600,9 @@ export function NeedsReviewScreen() {
 }
 
 function auditSummary(row: AuditRow): string {
+  if (row.kind === 'balance_removed' || row.kind === 'outstanding_removed') {
+    return row.before_paise != null ? `Was ${formatPaise(row.before_paise)} · removed` : 'Removed';
+  }
   if (row.before_paise != null || row.after_paise != null) {
     const before = row.before_paise != null ? formatPaise(row.before_paise) : 'None';
     const after = row.after_paise != null ? formatPaise(row.after_paise) : 'Cleared';
@@ -593,6 +707,7 @@ const AuditTimelineItem = memo(function AuditTimelineItem({ row, onPress }: { ro
 export function ActivityScreen({ route, navigation }: RootProps<'Activity'>) {
   const { accountKey } = route.params;
   const { colors } = useTheme();
+  const bottomPad = useBottomInset(24);
   const isCash = accountKey === CASH_ACCOUNT_KEY;
   const { data: account } = useLive(() => (isCash ? Promise.resolve(null) : (getAccount(accountKey) as Promise<AccountRowV2 | null>)), [accountKey, isCash], ['money']);
   const { data: rows } = useLive(() => listAuditForAccount(accountKey, 200), [accountKey], ['activity', 'money']);
@@ -607,21 +722,40 @@ export function ActivityScreen({ route, navigation }: RootProps<'Activity'>) {
       <FlatList
         data={rows ?? []}
         keyExtractor={(r) => r.id}
+        contentContainerStyle={{ paddingBottom: bottomPad }}
         ListHeaderComponent={
           <Notice icon="shield-checkmark-outline" text="Append-only local log of your balance and edit actions. These entries never count as spending, income or transactions." />
         }
         renderItem={({ item }) => {
           const change = auditSummary(item);
+          const removed = item.kind === 'balance_removed' || item.kind === 'outstanding_removed';
+          const canDelete = isDeletableAdjustment(item);
           return (
-            <View style={[styles.row, { backgroundColor: colors.surface, borderBottomColor: colors.border }]} testID={`audit-${item.id}`}>
-              <View style={[styles.auditIconWrap, { backgroundColor: colors.surfaceAlt }]}>
-                <Ionicons name={auditIcon(item.kind)} size={18} color={colors.primary} />
+            <View
+              style={[styles.row, { backgroundColor: removed ? colors.surfaceAlt : colors.surface, borderBottomColor: colors.border }]}
+              testID={`audit-${item.id}`}
+            >
+              <View style={[styles.auditIconWrap, { backgroundColor: removed ? colors.surface : colors.surfaceAlt }]}>
+                <Ionicons name={removed ? 'trash-outline' : auditIcon(item.kind)} size={18} color={removed ? colors.textMuted : colors.primary} />
               </View>
               <View style={{ flex: 1, marginLeft: 12 }}>
-                <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>{item.label}</Text>
-                {change ? <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700', marginTop: 2 }}>{change}</Text> : null}
+                <Text style={{ color: removed ? colors.textMuted : colors.text, fontSize: 14, fontWeight: '600' }}>{item.label}</Text>
+                {change ? (
+                  <Text style={{ color: removed ? colors.textMuted : colors.primary, fontSize: 13, fontWeight: removed ? '500' : '700', marginTop: 2 }}>
+                    {change}
+                  </Text>
+                ) : null}
                 <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 2 }}>{stamp(item.created_at)}</Text>
               </View>
+              {canDelete ? (
+                <IconButton
+                  icon="trash-outline"
+                  label="Delete adjustment"
+                  color={colors.danger}
+                  onPress={() => void confirmAndDeleteAdjustment(item.id)}
+                  testID={`audit-delete-${item.id}`}
+                />
+              ) : null}
             </View>
           );
         }}

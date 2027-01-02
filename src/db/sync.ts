@@ -15,9 +15,12 @@ import { DEMO_PREFIX, fingerprint, prefixFor, threadKeyFor, type Source } from '
 import { formatPaise, reminderKey, reminderNotifyAt } from './ledger';
 import { native, smsAvailable, type DeviceSms } from './native';
 import {
+  accountBalances,
   checkBudgetAlerts,
   deleteLocalTx,
+  getAccount,
   getSetting,
+  listAccounts,
   listOverrides,
   pushBlockedToNative,
   refreshThreadsTx,
@@ -798,6 +801,260 @@ export async function rebuildFromSms(): Promise<void> {
   });
   await syncNow();
   await pushBlockedToNative();
+}
+
+export interface RecalcAccountDiff {
+  accountKey: string;
+  label: string;
+  kind: string;
+  oldPaise: number | null;
+  newPaise: number | null;
+  changed: boolean;
+}
+
+export interface RecalcResult {
+  scope: 'all' | 'account';
+  processed: number;
+  total: number;
+  diffs: RecalcAccountDiff[];
+  removedAdjustments: number;
+}
+
+function accountHeadlinePaise(b: { kind: string; balancePaise: number | null; outstandingPaise?: number | null } | undefined): number | null {
+  if (!b) return null;
+  if (b.kind === 'credit_card') return b.outstandingPaise ?? 0;
+  return b.balancePaise ?? null;
+}
+
+/**
+ * Deliberate user-triggered recalculation from stored SMS (never touches normal incremental sync).
+ * - Preserves all messages (including `local-*` sent copies), `txn_edits`, cash entries, clubbing,
+ *   custom names and overrides.
+ * - Keeps user balance/outstanding adjustments unless `removeAdjustments` is explicitly true.
+ * - Analyses outside the write transaction so the UI stays responsive, then commits atomically so
+ *   an interruption leaves zero half-updated figures.
+ * - When `accountKey` is provided, only that account (and its clubbed/linked keys) is updated;
+ *   no other account's figures change.
+ */
+export async function recalculateAccounts(opts: {
+  accountKey?: string | null;
+  removeAdjustments?: boolean;
+  onProgress?: (processed: number, total: number) => void;
+} = {}): Promise<RecalcResult> {
+  while (running) await running.catch(() => undefined);
+  const scope: 'all' | 'account' = opts.accountKey ? 'account' : 'all';
+  const removeAdj = !!opts.removeAdjustments;
+  const overrides = await listOverrides();
+  const beforeAccts = await listAccounts();
+  const beforeBals = new Map((await accountBalances()).map((b) => [b.accountKey, b]));
+
+  let targetGroup: Set<string> | null = null;
+  let targetMsgs: Array<{
+    id: string;
+    fp: string;
+    source: 'device' | 'demo';
+    device_id: string | null;
+    device_thread_id: string | null;
+    address: string;
+    body: string;
+    date: number;
+    read: number;
+    box: string;
+    sub_id: number;
+    thread_key: string;
+  }> = [];
+
+  if (scope === 'account' && opts.accountKey) {
+    const acc = await getAccount(opts.accountKey);
+    const keys = acc ? [...new Set([acc.key, ...acc.mergedKeys, ...acc.linkedCards])] : [opts.accountKey];
+    targetGroup = new Set(keys);
+    const ph = keys.map(() => '?').join(',');
+    const msgIds = new Set<string>();
+    const txnMids = await db().getAllAsync<{ message_id: string | null }>(
+      `SELECT DISTINCT message_id FROM txns
+       WHERE source <> 'manual' AND message_id IS NOT NULL
+         AND (account_key IN (${ph}) OR raw_account_key IN (${ph}))`,
+      ...keys,
+      ...keys,
+    );
+    for (const r of txnMids) if (r.message_id) msgIds.add(r.message_id);
+    const stMids = await db().getAllAsync<{ message_id: string | null }>(
+      `SELECT DISTINCT message_id FROM stated_balances
+       WHERE message_id IS NOT NULL AND (account_key IN (${ph}) OR raw_account_key IN (${ph}))`,
+      ...keys,
+      ...keys,
+    );
+    for (const r of stMids) if (r.message_id) msgIds.add(r.message_id);
+
+    const idList = [...msgIds];
+    for (const part of chunk(idList, 400)) {
+      const mph = part.map(() => '?').join(',');
+      const rows = await db().getAllAsync<(typeof targetMsgs)[number]>(
+        `SELECT id, fp, source, device_id, device_thread_id, address, body, date, read, box, sub_id, thread_key
+         FROM messages WHERE id IN (${mph}) AND box = 'inbox' ORDER BY date DESC, id DESC`,
+        ...part,
+      );
+      targetMsgs.push(...rows);
+    }
+  } else {
+    targetMsgs = await db().getAllAsync<(typeof targetMsgs)[number]>(
+      `SELECT id, fp, source, device_id, device_thread_id, address, body, date, read, box, sub_id, thread_key
+       FROM messages WHERE box = 'inbox' ORDER BY date DESC, id DESC`,
+    );
+  }
+
+  const total = targetMsgs.length;
+  opts.onProgress?.(0, total);
+
+  // Analyse completely outside SQLite write transaction so interruption never corrupts stored rows.
+  const analysed: Array<{ r: (typeof targetMsgs)[number]; m: Incoming; a: Analysis }> = [];
+  for (let i = 0; i < targetMsgs.length; i++) {
+    const r = targetMsgs[i];
+    const m: Incoming = {
+      source: r.source,
+      rawId: r.source === 'demo' ? r.id.slice(DEMO_PREFIX.length) : r.device_id ?? r.id,
+      deviceThreadId: r.device_thread_id,
+      address: r.address,
+      body: r.body,
+      date: r.date,
+      read: r.read === 1,
+      box: r.box,
+      subId: r.sub_id,
+      deliveryStatus: null,
+    };
+    analysed.push({ r, m, a: analyseSafe(m, overrides) });
+    if (i % 50 === 49 || i === total - 1) {
+      opts.onProgress?.(i + 1, total);
+      await yieldToUi();
+    }
+  }
+
+  let removedAdjustments = 0;
+
+  await write(async (d) => {
+    if (removeAdj) {
+      if (targetGroup) {
+        const keys = [...targetGroup];
+        const ph = keys.map(() => '?').join(',');
+        const r1 = await d.runAsync(
+          `UPDATE audit_log SET kind = 'balance_removed', label = 'Balance adjustment removed', before_paise = after_paise, after_paise = NULL
+           WHERE account_key IN (${ph}) AND kind IN ('balance_set', 'balance_update') AND after_paise IS NOT NULL`,
+          ...keys,
+        );
+        const r2 = await d.runAsync(
+          `UPDATE audit_log SET kind = 'outstanding_removed', label = 'Outstanding adjustment removed', before_paise = after_paise, after_paise = NULL
+           WHERE account_key IN (${ph}) AND kind IN ('outstanding_set', 'outstanding_update') AND after_paise IS NOT NULL`,
+          ...keys,
+        );
+        removedAdjustments = r1.changes + r2.changes;
+        await d.runAsync(
+          `UPDATE account_state SET user_balance_paise = NULL, user_balance_at = NULL, user_outstanding_paise = NULL, user_outstanding_at = NULL
+           WHERE key IN (${ph})`,
+          ...keys,
+        );
+      } else {
+        const r1 = await d.runAsync(
+          `UPDATE audit_log SET kind = 'balance_removed', label = 'Balance adjustment removed', before_paise = after_paise, after_paise = NULL
+           WHERE kind IN ('balance_set', 'balance_update') AND after_paise IS NOT NULL`,
+        );
+        const r2 = await d.runAsync(
+          `UPDATE audit_log SET kind = 'outstanding_removed', label = 'Outstanding adjustment removed', before_paise = after_paise, after_paise = NULL
+           WHERE kind IN ('outstanding_set', 'outstanding_update') AND after_paise IS NOT NULL`,
+        );
+        removedAdjustments = r1.changes + r2.changes;
+        await d.runAsync(
+          `UPDATE account_state SET user_balance_paise = NULL, user_balance_at = NULL, user_outstanding_paise = NULL, user_outstanding_at = NULL`,
+        );
+      }
+    }
+
+    const newReminders: NewReminder[] = [];
+    if (targetGroup) {
+      const keys = [...targetGroup];
+      const ph = keys.map(() => '?').join(',');
+      // Clear only derived rows for this account group (never touch other accounts or manual cash!).
+      await d.runAsync(
+        `DELETE FROM txns WHERE source <> 'manual' AND (account_key IN (${ph}) OR raw_account_key IN (${ph}))`,
+        ...keys,
+        ...keys,
+      );
+      await d.runAsync(
+        `DELETE FROM stated_balances WHERE account_key IN (${ph}) OR raw_account_key IN (${ph})`,
+        ...keys,
+        ...keys,
+      );
+      await d.runAsync(
+        `UPDATE accounts SET balance_paise = NULL, balance_at = NULL, avail_limit_paise = NULL, limit_at = NULL, total_limit_paise = NULL
+         WHERE key IN (${ph})`,
+        ...keys,
+      );
+      for (const { r, m, a } of analysed) {
+        const prefix = prefixFor(m.source);
+        const txnKey = a.txn?.account ? prefix + a.txn.account.key : null;
+        const balKey = a.balance?.account ? prefix + a.balance.account.key : null;
+        // Guard: single-account recalculate must never create or alter unrelated accounts.
+        const filtered: Analysis = {
+          ...a,
+          txn: a.txn && (!txnKey || targetGroup.has(txnKey)) ? a.txn : a.txn ? { ...a.txn, account: null } : null,
+          balance: a.balance && balKey && targetGroup.has(balKey) ? a.balance : null,
+          reminder: null,
+        };
+        if (filtered.txn || filtered.balance) {
+          await deriveTx(d, m, r.id, r.fp, filtered, newReminders);
+        }
+      }
+      // Keep clubbed/resolved account keys consistent for this group only.
+      const primaryKey = opts.accountKey!;
+      await d.runAsync(
+        `UPDATE txns SET account_key = ? WHERE source <> 'manual' AND raw_account_key IN (${ph})`,
+        primaryKey,
+        ...keys,
+      );
+      await d.runAsync(
+        `UPDATE stated_balances SET account_key = ? WHERE raw_account_key IN (${ph})`,
+        primaryKey,
+        ...keys,
+      );
+    } else {
+      await d.runAsync(`DELETE FROM txns WHERE source <> 'manual'`);
+      await d.runAsync('DELETE FROM stated_balances');
+      await d.runAsync('DELETE FROM reminders');
+      await d.runAsync(
+        'UPDATE accounts SET balance_paise = NULL, balance_at = NULL, avail_limit_paise = NULL, limit_at = NULL, total_limit_paise = NULL',
+      );
+      for (const { r, m, a } of analysed) {
+        await deriveTx(d, m, r.id, r.fp, a, newReminders);
+      }
+      await resolveAccountsTx(d);
+    }
+  });
+
+  if (scope === 'all') await checkBudgetAlerts();
+
+  const afterAccts = await listAccounts();
+  const afterBals = new Map((await accountBalances()).map((b) => [b.accountKey, b]));
+  const inspectKeys = targetGroup
+    ? [opts.accountKey!]
+    : [...new Set([...beforeAccts.map((a) => a.key), ...afterAccts.map((a) => a.key)])];
+
+  const diffs: RecalcAccountDiff[] = inspectKeys.map((k) => {
+    const a = afterAccts.find((x) => x.key === k) ?? beforeAccts.find((x) => x.key === k);
+    const oldPaise = accountHeadlinePaise(beforeBals.get(k));
+    const newPaise = accountHeadlinePaise(afterBals.get(k));
+    const base = a ? a.displayName || a.issuer_name : k;
+    const label = a?.last && a.last !== '0000' ? `${base} ••${a.last}` : base;
+    return {
+      accountKey: k,
+      label,
+      kind: a?.kind ?? 'bank',
+      oldPaise,
+      newPaise,
+      changed: oldPaise !== newPaise,
+    };
+  });
+
+  emit('money', 'budgets', 'reminders', 'activity');
+  return { scope, processed: total, total, diffs, removedAdjustments };
 }
 
 /**

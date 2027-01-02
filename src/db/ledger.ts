@@ -868,11 +868,14 @@ export type TimelineEntry<T, A> =
  */
 export function buildAccountTimeline<
   T extends { id: string; occurred_at: number },
-  A extends { id: string; created_at: number },
+  A extends { id: string; created_at: number; kind?: string },
 >(txns: T[], audits: A[]): TimelineEntry<T, A>[] {
   const out: TimelineEntry<T, A>[] = [];
   for (const txn of txns) out.push({ kind: 'txn', key: `t:${txn.id}`, at: txn.occurred_at, txn });
-  for (const audit of audits) out.push({ kind: 'audit', key: `a:${audit.id}`, at: audit.created_at, audit });
+  for (const audit of audits) {
+    if (audit.kind === 'balance_removed' || audit.kind === 'outstanding_removed') continue;
+    out.push({ kind: 'audit', key: `a:${audit.id}`, at: audit.created_at, audit });
+  }
   out.sort((a, b) => {
     if (b.at !== a.at) return b.at - a.at;
     // Tie-break deterministically: audit edit recorded right at/after a txn sits just above it.

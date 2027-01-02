@@ -13,6 +13,7 @@ import { accountBalances, unassignedCount, type AccountRowV2 } from '../data';
 import { formatPaise, monthLabel } from '../format';
 import { EnterView, PressableScale } from '../motion';
 import { SyncBanner } from '../SyncBanner';
+import { RecalculateSheet } from '../RecalculateSheet';
 import { useTheme } from '../theme';
 
 export function MonthSwitcher({ offset, setOffset, testID }: { offset: number; setOffset: (n: number) => void; testID?: string }) {
@@ -57,6 +58,7 @@ export function MoneyScreen() {
   const [offset, setOffset] = useState(0);
   const [linkFor, setLinkFor] = useState<AccountRowV2 | null>(null);
   const [clubFor, setClubFor] = useState<AccountRowV2 | null>(null);
+  const [recalcOpen, setRecalcOpen] = useState(false);
   const range = monthRange(Date.now(), offset);
 
   const { data: accounts } = useLive(() => listAccounts() as Promise<AccountRowV2[]>, [], ['money']);
@@ -269,9 +271,24 @@ export function MoneyScreen() {
           </View>
           <Ionicons name="chevron-forward" size={20} color={colors.primary} />
         </PressableScale>
+
+        <PressableScale
+          onPress={() => setRecalcOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Recalculate all accounts from stored SMS"
+          testID="money-recalculate-all"
+          style={[styles.quiet, cardStyle, { backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, elevation: 0, shadowOpacity: 0, marginTop: 10 }]}
+        >
+          <Ionicons name="refresh-outline" size={19} color={colors.primary} />
+          <Text style={{ color: colors.text, fontWeight: '600', fontSize: 14, marginLeft: 10, flex: 1 }}>
+            Recalculate all accounts
+          </Text>
+          <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+        </PressableScale>
       </ScrollView>
       <LinkSheet card={linkFor} banks={banks} onClose={() => setLinkFor(null)} />
       <ClubAccountsSheet account={clubFor} allAccounts={all} onClose={() => setClubFor(null)} />
+      <RecalculateSheet visible={recalcOpen} onClose={() => setRecalcOpen(false)} />
     </View>
   );
 }

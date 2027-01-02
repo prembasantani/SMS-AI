@@ -858,15 +858,28 @@ export type AuditKind =
   | 'balance_set'
   | 'balance_update'
   | 'balance_clear'
+  | 'balance_removed'
   | 'outstanding_set'
   | 'outstanding_update'
   | 'outstanding_clear'
+  | 'outstanding_removed'
   | 'txn_category'
   | 'txn_account'
   | 'txn_excluded'
   | 'cash_create'
   | 'cash_edit'
   | 'cash_delete';
+
+/** True only for user-entered balance/limit/outstanding adjustments that can be deleted. */
+export function isDeletableAdjustment(row: { kind: string; after_paise: number | null }): boolean {
+  return (
+    row.after_paise != null &&
+    (row.kind === 'balance_set' ||
+      row.kind === 'balance_update' ||
+      row.kind === 'outstanding_set' ||
+      row.kind === 'outstanding_update')
+  );
+}
 
 export interface AuditRow {
   id: string;
@@ -1782,11 +1795,14 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
     if (!dueBy.has(k)) dueBy.set(k, { paise: r.amount_paise, at: r.due_at });
   }
 
-  // every correction since the last "clear", in the order they were entered
+  // every active correction since the last "clear", in the order they were entered
+  // (removed adjustments are intentionally skipped so other adjustments remain intact).
   const history = new Map<string, Array<{ paise: number; at: number }>>();
   const corrections = await db().getAllAsync<{ account_key: string; kind: string; after_paise: number | null; created_at: number }>(
     `SELECT account_key, kind, after_paise, created_at FROM audit_log
-     WHERE account_key IS NOT NULL AND (kind LIKE 'balance!_%' ESCAPE '!' OR kind LIKE 'outstanding!_%' ESCAPE '!') ORDER BY rowid`,
+     WHERE account_key IS NOT NULL
+       AND kind IN ('balance_set', 'balance_update', 'balance_clear', 'outstanding_set', 'outstanding_update', 'outstanding_clear')
+     ORDER BY rowid`,
   );
   for (const c of corrections) {
     const id = `${c.kind.startsWith('balance') ? 'b' : 'o'}|${c.account_key}`;
@@ -1958,6 +1974,167 @@ export async function clearUserOutstanding(accountKey: string): Promise<void> {
     }
   });
   emit('money', 'activity');
+}
+
+/**
+ * Replays active adjustments for one `(accountKey, family)` excluding `excludeAuditId` and returns
+ * the resulting `user_*` anchor (or null if no adjustments remain).
+ */
+async function remainingUserAnchor(
+  d: Db,
+  accountKey: string,
+  family: 'balance' | 'outstanding',
+  excludeAuditId?: string,
+): Promise<{ paise: number; at: number } | null> {
+  const kinds =
+    family === 'balance'
+      ? `('balance_set', 'balance_update', 'balance_clear')`
+      : `('outstanding_set', 'outstanding_update', 'outstanding_clear')`;
+  const rows = await d.getAllAsync<{ id: string; after_paise: number | null; created_at: number }>(
+    `SELECT id, after_paise, created_at FROM audit_log
+     WHERE account_key = ? AND kind IN ${kinds}
+     ORDER BY rowid`,
+    accountKey,
+  );
+  let active: Array<{ paise: number; at: number }> = [];
+  for (const r of rows) {
+    if (excludeAuditId && r.id === excludeAuditId) continue;
+    if (r.after_paise == null) active = [];
+    else active.push({ paise: r.after_paise, at: r.created_at });
+  }
+  if (active.length === 0) return null;
+  return active.reduce((best, x) => (x.at >= best.at ? x : best));
+}
+
+export interface DeleteAdjustmentPreview {
+  audit: AuditRow;
+  isCard: boolean;
+  family: 'balance' | 'outstanding';
+  accountKey: string;
+  currentPaise: number | null;
+  resultingPaise: number | null;
+  resultingSource: 'bank' | 'user' | 'txns' | 'estimated' | null;
+}
+
+/** Computes what balance/outstanding an account will revert to if one user adjustment is deleted. */
+export async function previewDeleteAdjustment(auditId: string, now = Date.now()): Promise<DeleteAdjustmentPreview | null> {
+  const row = await db().getFirstAsync<AuditRow>('SELECT * FROM audit_log WHERE id = ?', auditId);
+  if (!row || !row.account_key || !isDeletableAdjustment(row)) return null;
+  const family: 'balance' | 'outstanding' = row.kind.startsWith('balance') ? 'balance' : 'outstanding';
+  const merges = await loadMergeMap();
+  const parentKey = followMerge(row.account_key, merges);
+  const acc = (await listAccounts()).find((x) => x.key === parentKey || x.mergedKeys.includes(row.account_key!));
+  if (!acc) return null;
+  const isCard = acc.kind === 'credit_card';
+  const curBal = (await accountBalances(now)).find((b) => b.accountKey === acc.key);
+  const currentPaise = !curBal
+    ? null
+    : family === 'outstanding'
+      ? curBal.outstandingPaise ?? null
+      : isCard
+        ? curBal.availableLimitPaise ?? null
+        : curBal.balancePaise ?? null;
+
+  const group = [...new Set([acc.key, ...acc.mergedKeys, ...acc.linkedCards])];
+  const stated = await db().getAllAsync<{ account_key: string; kind: 'balance' | 'limit'; paise: number; at: number }>(
+    `SELECT account_key, kind, paise, at FROM stated_balances WHERE account_key IN (${placeholders(group.length)})`,
+    ...group,
+  );
+  const kinds =
+    family === 'balance'
+      ? `('balance_set', 'balance_update', 'balance_clear')`
+      : `('outstanding_set', 'outstanding_update', 'outstanding_clear')`;
+  const allAdj = await db().getAllAsync<{ id: string; account_key: string; after_paise: number | null; created_at: number }>(
+    `SELECT id, account_key, after_paise, created_at FROM audit_log
+     WHERE account_key IN (${placeholders(group.length)}) AND kind IN ${kinds}
+     ORDER BY rowid`,
+    ...group,
+  );
+  const histByKey = new Map<string, Array<{ paise: number; at: number }>>();
+  for (const r of allAdj) {
+    if (r.id === auditId) continue;
+    if (r.after_paise == null) histByKey.delete(r.account_key);
+    else histByKey.set(r.account_key, [...(histByKey.get(r.account_key) ?? []), { paise: r.after_paise, at: r.created_at }]);
+  }
+  const remainingHist = [...histByKey.values()].flat();
+  const bestRem = remainingHist.length ? remainingHist.reduce((best, x) => (x.at >= best.at ? x : best)) : null;
+
+  const simTxns = (curBal?.ledger ?? []).map((t, i) => ({
+    id: `sim:${i}`,
+    direction: t.direction,
+    amountPaise: t.amountPaise,
+    occurredAt: t.occurredAt,
+    counts: t.counts,
+    spend: t.direction === 'debit' && t.counts,
+    balancePaise: t.balancePaise ?? null,
+    availableLimitPaise: null,
+  }));
+  const sim = computeBalance({
+    isCard,
+    txns: simTxns,
+    stated,
+    user: family === 'balance' ? bestRem : null,
+    userHistory: family === 'balance' ? remainingHist : [],
+    userOutstanding: family === 'outstanding' ? bestRem : null,
+    userOutstandingHistory: family === 'outstanding' ? remainingHist : [],
+    month: monthRange(now),
+  });
+  const resultingPaise =
+    family === 'outstanding'
+      ? sim.outstandingPaise ?? null
+      : isCard
+        ? sim.availableLimitPaise ?? null
+        : sim.balancePaise ?? null;
+  const resultingSource =
+    family === 'outstanding'
+      ? sim.liabilityKind === 'user'
+        ? 'user'
+        : 'estimated'
+      : sim.source;
+  return { audit: row, isCard, family, accountKey: acc.key, currentPaise, resultingPaise, resultingSource };
+}
+
+/**
+ * Deletes one user-entered balance/limit/outstanding adjustment:
+ * - Rejects SMS transactions and non-adjustment audit entries.
+ * - Marks that single audit entry removed so History keeps one line and Statement hides it.
+ * - Leaves every other adjustment intact.
+ * - Updates/clears account_state.user_balance / user_outstanding so it never returns after sync, rebuild or restart.
+ */
+export async function deleteAdjustment(auditId: string): Promise<boolean> {
+  const row = await db().getFirstAsync<AuditRow>('SELECT * FROM audit_log WHERE id = ?', auditId);
+  if (!row || !row.account_key || !isDeletableAdjustment(row)) return false;
+  const family: 'balance' | 'outstanding' = row.kind.startsWith('balance') ? 'balance' : 'outstanding';
+  const removedKind: AuditKind = family === 'balance' ? 'balance_removed' : 'outstanding_removed';
+  const removedLabel = family === 'balance' ? 'Balance adjustment removed' : 'Outstanding adjustment removed';
+
+  await write(async (d) => {
+    await d.runAsync(
+      `UPDATE audit_log SET kind = ?, label = ?, before_paise = ?, after_paise = NULL WHERE id = ?`,
+      removedKind,
+      removedLabel,
+      row.after_paise,
+      auditId,
+    );
+    const nextAnchor = await remainingUserAnchor(d, row.account_key!, family);
+    if (family === 'balance') {
+      await d.runAsync(
+        'UPDATE account_state SET user_balance_paise = ?, user_balance_at = ? WHERE key = ?',
+        nextAnchor?.paise ?? null,
+        nextAnchor?.at ?? null,
+        row.account_key,
+      );
+    } else {
+      await d.runAsync(
+        'UPDATE account_state SET user_outstanding_paise = ?, user_outstanding_at = ? WHERE key = ?',
+        nextAnchor?.paise ?? null,
+        nextAnchor?.at ?? null,
+        row.account_key,
+      );
+    }
+  });
+  emit('money', 'activity', 'budgets');
+  return true;
 }
 
 /** Links a debit card to a bank account of the same issuer, or unlinks it (null). Overrides the auto-link. */

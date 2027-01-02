@@ -56,4 +56,42 @@ class InlineReplyTest {
     // "a" was evicted so claiming it again succeeds
     assertTrue(InlineReply.claimKey(seen, "a", maxSize = 2))
   }
+
+  @Test
+  fun conversationHistorySupportsSequentialRepliesStatusUpdatesAndRoundTrip() {
+    var list = emptyList<InlineReply.NotifMsg>()
+    list = InlineReply.appendAndCap(list, InlineReply.NotifMsg("in_1", 1L, "Hey are you coming?", 1000L, fromMe = false))
+    list = InlineReply.appendAndCap(
+      list,
+      InlineReply.NotifMsg("out_1", -1L, "Yes, leaving in 5 mins!", 2000L, fromMe = true, status = InlineReply.STATUS_SENDING, simLabel = "Jio"),
+    )
+    list = InlineReply.appendAndCap(
+      list,
+      InlineReply.NotifMsg("out_2", 20L, "Long message ".repeat(30).trim(), 3000L, fromMe = true, status = InlineReply.STATUS_SENDING, simLabel = "Airtel"),
+    )
+    // Assign system msgId and transition first reply to Sent, second reply to Not sent
+    list = InlineReply.updateStatus(list, matchId = "out_1", newMsgId = 10L, newStatus = InlineReply.STATUS_SENDING)
+    list = InlineReply.updateStatus(list, matchMsgId = 10L, newStatus = InlineReply.STATUS_SENT)
+    list = InlineReply.updateStatus(list, matchMsgId = 20L, newStatus = "${InlineReply.STATUS_FAILED} · No mobile network")
+
+    val roundTripped = InlineReply.decodeThread(InlineReply.encodeThread(list))
+    assertEquals(3, roundTripped.size)
+    assertEquals("Hey are you coming?", roundTripped[0].text)
+    assertEquals(InlineReply.STATUS_SENT, roundTripped[1].status)
+    assertEquals("Jio", roundTripped[1].simLabel)
+    assertTrue(InlineReply.formatOutgoingText(roundTripped[1].text, roundTripped[1].status, roundTripped[1].simLabel).contains("Jio"))
+    assertTrue(roundTripped[2].text.length > 300)
+    assertTrue(InlineReply.formatOutgoingText(roundTripped[2].text, roundTripped[2].status, roundTripped[2].simLabel).contains("No mobile network"))
+  }
+
+  @Test
+  fun conversationHistoryCapsAtMaxKeepingNewest() {
+    var list = emptyList<InlineReply.NotifMsg>()
+    for (i in 1..15) {
+      list = InlineReply.appendAndCap(list, InlineReply.NotifMsg("m_$i", i.toLong(), "msg $i", i * 1000L, fromMe = i % 2 == 0), max = 10)
+    }
+    assertEquals(10, list.size)
+    assertEquals("m_6", list.first().id)
+    assertEquals("m_15", list.last().id)
+  }
 }

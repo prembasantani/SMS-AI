@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.telephony.SubscriptionManager
 import android.util.Log
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
@@ -69,8 +70,61 @@ object Notifier {
     }
   }
 
-  fun cancelThread(context: Context, threadId: Long) =
+  private const val PREFS_NOTIF_THREADS = "pawket_notif_threads"
+
+  private fun threadPrefs(context: Context) =
+    context.getSharedPreferences(PREFS_NOTIF_THREADS, Context.MODE_PRIVATE)
+
+  fun loadThreadHistory(context: Context, threadId: Long): List<InlineReply.NotifMsg> =
+    if (threadId <= 0L) emptyList()
+    else InlineReply.decodeThread(threadPrefs(context).getString("t_$threadId", null))
+
+  fun saveThreadHistory(context: Context, threadId: Long, list: List<InlineReply.NotifMsg>) {
+    if (threadId <= 0L) return
+    val ed = threadPrefs(context).edit()
+    if (list.isEmpty()) ed.remove("t_$threadId") else ed.putString("t_$threadId", InlineReply.encodeThread(list))
+    ed.apply()
+  }
+
+  fun clearThreadHistory(context: Context, threadId: Long) {
+    if (threadId <= 0L) return
+    threadPrefs(context).edit().remove("t_$threadId").apply()
+  }
+
+  fun hasActiveConversation(context: Context, threadId: Long): Boolean =
+    threadId > 0L && threadPrefs(context).contains("t_$threadId")
+
+  /** Resolves the phone's default SMS SIM (or mobile data SIM for "Ask every time") and its label. */
+  fun resolveReplySim(context: Context): Pair<Int, String?> {
+    val defaultSmsSub = try {
+      SubscriptionManager.getDefaultSmsSubscriptionId().let {
+        if (it >= 0 && it != SubscriptionManager.INVALID_SUBSCRIPTION_ID) it else -1
+      }
+    } catch (_: Exception) { -1 }
+    val defaultDataSub = try {
+      SubscriptionManager.getDefaultDataSubscriptionId().let {
+        if (it >= 0 && it != SubscriptionManager.INVALID_SUBSCRIPTION_ID) it else -1
+      }
+    } catch (_: Exception) { -1 }
+    val subs = try {
+      if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+        context.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty()
+      } else emptyList()
+    } catch (_: Exception) { emptyList() }
+    val subId = InlineReply.chooseSubId(defaultSmsSub, defaultDataSub, subs.map { it.subscriptionId })
+    val info = subs.firstOrNull { it.subscriptionId == subId }
+    val label = info?.let {
+      it.displayName?.toString()?.takeIf { n -> n.isNotBlank() }
+        ?: it.carrierName?.toString()?.takeIf { n -> n.isNotBlank() }
+        ?: "SIM ${it.simSlotIndex + 1}"
+    }
+    return subId to label
+  }
+
+  fun cancelThread(context: Context, threadId: Long) {
+    clearThreadHistory(context, threadId)
     NotificationManagerCompat.from(context).cancel(threadTag(threadId), ID_THREAD)
+  }
 
   fun cancelOtp(context: Context, messageId: Long) =
     NotificationManagerCompat.from(context).cancel(otpTag(messageId), ID_OTP)
@@ -114,29 +168,100 @@ object Notifier {
 
   private fun smallIcon() = R.drawable.pawket_ic_notification
 
-  /** One notification per conversation, listing its unread messages. Adds inline Reply for phone numbers only. */
+  /** One persistent notification per conversation showing both sides (MessagingStyle) + Reply box. */
   fun showMessage(context: Context, threadId: Long, address: String, body: String, date: Long, subId: Int = -1) {
+    var history = loadThreadHistory(context, threadId)
+    if (history.isEmpty() && threadId > 0L) {
+      val unread = try {
+        SmsStore.unreadInbox(context, threadId, 6).reversed()
+      } catch (_: Exception) {
+        emptyList()
+      }
+      unread.forEach { u ->
+        history = InlineReply.appendAndCap(
+          history,
+          InlineReply.NotifMsg(id = "in_${u.id}", msgId = u.id, text = u.body, at = u.date, fromMe = false),
+        )
+      }
+    }
+    history = InlineReply.appendAndCap(
+      history,
+      InlineReply.NotifMsg(id = "in_${threadId}_$date", msgId = -1L, text = body, at = date, fromMe = false),
+    )
+    saveThreadHistory(context, threadId, history)
+    postConversationNotification(context, threadId, address, body, date, history, silent = false, failedRetry = null)
+  }
+
+  /** Updates an active chat notification in place (Sending -> Sent / Not sent + Retry) without closing it. */
+  fun updateThreadReply(
+    context: Context,
+    threadId: Long,
+    address: String,
+    history: List<InlineReply.NotifMsg>,
+    failedRetry: FailedRetryInfo? = null,
+    silent: Boolean = true,
+  ) {
+    saveThreadHistory(context, threadId, history)
+    val latest = history.lastOrNull() ?: return
+    postConversationNotification(context, threadId, address, latest.text, latest.at, history, silent = silent, failedRetry = failedRetry)
+  }
+
+  data class FailedRetryInfo(val msgId: Long, val text: String, val subId: Int)
+
+  /** Updates an outgoing message's status inside an active notification conversation (called by SmsSentReceiver). */
+  fun updateOutgoingStatus(
+    context: Context,
+    threadId: Long,
+    address: String,
+    msgId: Long,
+    ok: Boolean,
+    reason: String?,
+    subId: Int,
+  ) {
+    if (!hasActiveConversation(context, threadId)) return
+    val cur = loadThreadHistory(context, threadId)
+    val hit = cur.firstOrNull { it.msgId == msgId } ?: return
+    val newStatus = if (ok) InlineReply.STATUS_SENT else {
+      reason?.takeIf { it.isNotBlank() && it != "OK" }?.let { "${InlineReply.STATUS_FAILED} · $it" } ?: InlineReply.STATUS_FAILED
+    }
+    val updated = InlineReply.updateStatus(cur, matchMsgId = msgId, newStatus = newStatus)
+    val retry = if (ok) null else FailedRetryInfo(msgId, hit.text, subId)
+    updateThreadReply(context, threadId, address, updated, failedRetry = retry, silent = ok)
+  }
+
+  private fun postConversationNotification(
+    context: Context,
+    threadId: Long,
+    address: String,
+    latestBody: String,
+    latestDate: Long,
+    history: List<InlineReply.NotifMsg>,
+    silent: Boolean,
+    failedRetry: FailedRetryInfo?,
+  ) {
     val name = Addresses.contactName(context, address) ?: address
     val sender = Person.Builder().setName(name).setKey(address).build()
-    val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
-    val unread = if (threadId > 0) try {
-      SmsStore.unreadInbox(context, threadId, 6).reversed()
-    } catch (e: Exception) {
-      emptyList()
-    } else emptyList()
-    if (unread.isEmpty()) {
-      style.addMessage(body, date, sender)
-    } else {
-      unread.forEach { style.addMessage(it.body, it.date, sender) }
+    val me = Person.Builder().setName("You").setKey("me").build()
+    val style = NotificationCompat.MessagingStyle(me).setConversationTitle(null)
+    for (m in history) {
+      if (m.fromMe) {
+        style.addMessage(InlineReply.formatOutgoingText(m.text, m.status, m.simLabel), m.at, me)
+      } else {
+        style.addMessage(m.text, m.at, sender)
+      }
     }
 
-    // bank and card alerts lead with what happened; expanding shows the whole message
-    val money = MoneyAlert.headline(address, body)
+    val money = if (history.none { it.fromMe }) MoneyAlert.headline(address, latestBody) else null
+    val (_, replySimLabel) = if (InlineReply.canReplyTo(address)) resolveReplySim(context) else (-1 to null)
+    val deletePi = actionIntent(context, NotificationActionReceiver.ACTION_DISMISSED, "x$threadId") {
+      putExtra(NotificationActionReceiver.EXTRA_THREAD_ID, threadId)
+    }
+
     val builder = NotificationCompat.Builder(context, CH_MESSAGES)
       .setSmallIcon(smallIcon())
       .setContentTitle(money?.title ?: name)
-      .setContentText(money?.let { listOf(it.detail, name).filter { s -> s.isNotEmpty() }.joinToString(" · ") } ?: body)
-      .setStyle(if (money != null) NotificationCompat.BigTextStyle().bigText(body).setSummaryText(name) else style)
+      .setContentText(money?.let { listOf(it.detail, name).filter { s -> s.isNotEmpty() }.joinToString(" · ") } ?: latestBody)
+      .setStyle(if (money != null) NotificationCompat.BigTextStyle().bigText(latestBody).setSummaryText(name) else style)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -144,36 +269,55 @@ object Notifier {
         NotificationCompat.Builder(context, CH_MESSAGES)
           .setSmallIcon(smallIcon())
           .setContentTitle("New message")
-          .build()
+          .build(),
       )
-      .setWhen(date)
+      .setWhen(latestDate)
       .setShowWhen(true)
+      .setOnlyAlertOnce(silent)
       .setAutoCancel(true)
+      .setDeleteIntent(deletePi)
       .setContentIntent(openIntent(context, threadId.takeIf { it > 0 }, address))
 
     if (InlineReply.canReplyTo(address)) {
+      val label = if (!replySimLabel.isNullOrBlank()) "Reply via $replySimLabel" else "Reply"
       val remoteInput = RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY_TEXT)
-        .setLabel("Reply")
+        .setLabel(label)
         .build()
       val replyAction = NotificationCompat.Action.Builder(
         0,
-        "Reply",
-        replyIntent(context, "r${threadId}_$date") {
+        if (!replySimLabel.isNullOrBlank()) "Reply ($replySimLabel)" else "Reply",
+        replyIntent(context, "r${threadId}_$latestDate") {
           putExtra(NotificationActionReceiver.EXTRA_THREAD_ID, threadId)
           putExtra(NotificationActionReceiver.EXTRA_ADDRESS, address)
-          putExtra(NotificationActionReceiver.EXTRA_SUB_ID, subId)
-          putExtra(NotificationActionReceiver.EXTRA_REPLY_TOKEN, "${threadId}_$date")
+          putExtra(NotificationActionReceiver.EXTRA_REPLY_TOKEN, "${threadId}_${System.currentTimeMillis()}")
         },
       )
         .addRemoteInput(remoteInput)
         .setAllowGeneratedReplies(false)
+        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+        .setShowsUserInterface(false)
         .build()
       builder.addAction(replyAction)
     }
 
+    if (failedRetry != null && InlineReply.canReplyTo(address)) {
+      builder.addAction(
+        0,
+        "Retry",
+        actionIntent(context, NotificationActionReceiver.ACTION_RETRY_REPLY, "rr${threadId}_${failedRetry.msgId}") {
+          putExtra(NotificationActionReceiver.EXTRA_THREAD_ID, threadId)
+          putExtra(NotificationActionReceiver.EXTRA_ADDRESS, address)
+          putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, failedRetry.msgId)
+          putExtra(NotificationActionReceiver.EXTRA_BODY, failedRetry.text)
+          putExtra(NotificationActionReceiver.EXTRA_SUB_ID, failedRetry.subId)
+        },
+      )
+    }
+
     val n = builder
       .addAction(
-        0, "Mark read",
+        0,
+        "Mark read",
         actionIntent(context, NotificationActionReceiver.ACTION_MARK_READ, "t$threadId") {
           putExtra(NotificationActionReceiver.EXTRA_THREAD_ID, threadId)
         },

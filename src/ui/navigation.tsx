@@ -1,12 +1,15 @@
 import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { useNavigation } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import React, { useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Animated, BackHandler, Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useLive } from '../db/events';
 import { upcomingReminderCount } from '../db/repo';
+import { closeTopBackOverlay, handleHomeBack, runInboxTabBackHandler } from './backControl';
 import { Ionicons, type IconName } from './components';
+import { toast } from './dialogs';
 import { useSpringValue } from './motion';
 import type { RootStackParamList, TabParamList } from './navTypes';
 import { AnalyticsScreen, AnalyticsTabScreen } from './screens/Analytics';
@@ -108,7 +111,7 @@ function Tabs() {
   const { data: reminders } = useLive(upcomingReminderCount, [], ['reminders']);
   return (
     <Tab.Navigator
-      backBehavior="firstRoute"
+      backBehavior="history"
       tabBar={(p) => <AppTabBar {...p} />}
       screenOptions={{ headerShown: false, tabBarHideOnKeyboard: true, animation: reduceMotion ? 'none' : 'shift' }}
     >
@@ -129,9 +132,50 @@ function Tabs() {
   );
 }
 
+/** Single global Android Back handler: keyboard -> overlays -> stack -> visited tab -> inbox tab -> double-back exit. */
+function GlobalBackHandler() {
+  const nav = useNavigation();
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (Keyboard.isVisible()) {
+        Keyboard.dismiss();
+        return true;
+      }
+      if (closeTopBackOverlay()) return true;
+      if (nav.canGoBack()) {
+        nav.goBack();
+        return true;
+      }
+      const state = nav.getState();
+      const top = state?.routes?.[state.index ?? 0];
+      const tabState = top?.state as { routes?: Array<{ name: string }>; index?: number; history?: Array<unknown> } | undefined;
+      const activeTab = tabState?.routes?.[tabState.index ?? 0]?.name ?? 'Messages';
+      if (activeTab !== 'Messages') {
+        // React Navigation's backBehavior="history" handles popping the visited bottom tab;
+        // if no history remains, jump directly to Messages (Home).
+        if ((tabState?.history?.length ?? 0) > 1) return false;
+        nav.navigate('Tabs', { screen: 'Messages' });
+        return true;
+      }
+      if (runInboxTabBackHandler()) return true;
+      if (handleHomeBack(Date.now()) === 'exit') {
+        BackHandler.exitApp();
+      } else {
+        toast('Press back again to exit');
+      }
+      return true;
+    });
+    return () => sub.remove();
+  }, [nav]);
+  return null;
+}
+
 export function RootNavigator() {
   const { colors, reduceMotion, fonts } = useTheme();
   return (
+    <>
+    <GlobalBackHandler />
     <Stack.Navigator
       screenOptions={{
         headerStyle: { backgroundColor: colors.header },
@@ -157,6 +201,7 @@ export function RootNavigator() {
       <Stack.Screen name="Folder" component={FolderScreen} options={({ route }) => ({ title: route.params.folder === 'archived' ? 'Archived' : 'Deleted' })} />
       <Stack.Screen name="Blocked" component={BlockedScreen} options={{ title: 'Blocked senders' }} />
     </Stack.Navigator>
+    </>
   );
 }
 

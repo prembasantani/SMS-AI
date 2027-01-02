@@ -7,7 +7,7 @@ import { useLive } from '../../db/events';
 import { threadKeyFor } from '../../db/keys';
 import { native, smsAvailable } from '../../db/native';
 import { phoneThreads } from '../../db/repo';
-import { Avatar, Empty, Notice } from '../components';
+import { Avatar, Empty, Notice, useBottomInset } from '../components';
 import type { RootProps } from '../navTypes';
 import { useTheme } from '../theme';
 
@@ -15,6 +15,7 @@ import { useTheme } from '../theme';
 export function ComposeScreen({ navigation, route }: RootProps<'Compose'>) {
   const { colors } = useTheme();
   const headerHeight = useHeaderHeight();
+  const bottomPad = useBottomInset(24);
   const [query, setQuery] = useState(route.params?.address ?? '');
   const [contacts, setContacts] = useState<Array<{ name: string; number: string }> | null>(null);
   const available = smsAvailable();
@@ -29,7 +30,7 @@ export function ComposeScreen({ navigation, route }: RootProps<'Compose'>) {
   const typed = typedNumber(query, shown);
 
   const open = (r: { address: string; name?: string }) =>
-    navigation.replace('Thread', { key: threadKeyFor(r.address).key, address: r.address, name: r.name, draft: route.params?.body });
+    navigation.replace('Thread', { key: threadKeyFor(r.address).key, address: r.address, name: r.name, draft: route.params?.body, fromCompose: true });
 
   const row = (r: Recipient) => (
     <Pressable
@@ -75,6 +76,7 @@ export function ComposeScreen({ navigation, route }: RootProps<'Compose'>) {
       <FlatList
         data={shown}
         keyExtractor={(r) => r.key}
+        contentContainerStyle={{ paddingBottom: bottomPad }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         renderItem={({ item }) => row(item)}

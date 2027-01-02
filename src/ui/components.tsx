@@ -1,5 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import React, { useEffect, useRef, useState } from 'react';
+import { registerBackOverlay } from './backControl';
 import {
   ActivityIndicator,
   Animated,
@@ -222,6 +223,12 @@ export function Button(props: {
  * Bottom sheet on a Modal. Opens with a spring, closes with a short slide; drag the handle down to close.
  * Android back and a backdrop tap close it too. Keeps its last content while it animates out.
  */
+/** Bottom padding that always clears Android 3-button and gesture navigation bars. */
+export function useBottomInset(extra = 20): number {
+  const insets = useSafeAreaInsets();
+  return Math.max(insets.bottom, 0) + extra;
+}
+
 export function Sheet(props: { visible: boolean; onClose: () => void; title?: string; children: React.ReactNode; testID?: string; scroll?: boolean }) {
   const { colors, radii, reduceMotion, fonts } = useTheme();
   const insets = useSafeAreaInsets();
@@ -238,6 +245,13 @@ export function Sheet(props: { visible: boolean; onClose: () => void; title?: st
   }
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
+  useEffect(() => {
+    if (!props.visible) return undefined;
+    return registerBackOverlay(() => {
+      onClose.current();
+      return true;
+    });
+  }, [props.visible]);
 
   useEffect(() => {
     if (props.visible) {
@@ -294,7 +308,7 @@ export function Sheet(props: { visible: boolean; onClose: () => void; title?: st
               styles.sheet,
               {
                 backgroundColor: colors.surface,
-                paddingBottom: Math.max(insets.bottom, 12),
+                paddingBottom: Math.max(insets.bottom, 0) + 16,
                 borderTopLeftRadius: radii.sheet,
                 borderTopRightRadius: radii.sheet,
                 transform: [{ translateY }],
@@ -333,10 +347,14 @@ export function Menu({ visible, onClose, items, testID }: { visible: boolean; on
   const insets = useSafeAreaInsets();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) return undefined;
     v.setValue(reduceMotion ? 1 : 0);
     if (!reduceMotion) Animated.spring(v, { toValue: 1, useNativeDriver: NATIVE, damping: 22, stiffness: 340 }).start();
-  }, [visible, reduceMotion, v]);
+    return registerBackOverlay(() => {
+      onClose();
+      return true;
+    });
+  }, [visible, reduceMotion, v, onClose]);
   return (
     <Modal visible={visible} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close menu" accessibilityRole="button" />

@@ -1,8 +1,8 @@
 package com.prem.pawket.sms
 
 /**
- * Pure helpers for Android notification RemoteInput inline reply (zero Android framework deps so
- * JUnit tests cover them directly).
+ * Pure helpers for Android notification RemoteInput inline reply and MessagingStyle conversation
+ * history (zero Android framework deps so JUnit tests cover every edge case directly).
  */
 object InlineReply {
   private val PHONE_RE = Regex("^\\+?\\d{7,15}$")
@@ -51,5 +51,117 @@ object InlineReply {
       } else break
     }
     return true
+  }
+
+  // ---------- Persistent per-thread notification conversation history ----------
+
+  const val STATUS_SENDING = "Sending…"
+  const val STATUS_SENT = "Sent"
+  const val STATUS_FAILED = "Not sent"
+
+  data class NotifMsg(
+    val id: String,
+    val msgId: Long,
+    val text: String,
+    val at: Long,
+    val fromMe: Boolean,
+    val status: String? = null,
+    val simLabel: String? = null,
+  )
+
+  /** Appends a message (deduped by [NotifMsg.id]) and keeps only the newest [max] entries. */
+  fun appendAndCap(list: List<NotifMsg>, msg: NotifMsg, max: Int = 10): List<NotifMsg> {
+    val filtered = list.filter { it.id != msg.id }
+    val out = filtered + msg
+    return if (out.size > max) out.subList(out.size - max, out.size) else out
+  }
+
+  /** Updates the status (and optional resolved system msgId) of one outgoing notification reply. */
+  fun updateStatus(
+    list: List<NotifMsg>,
+    matchId: String? = null,
+    matchMsgId: Long = -1L,
+    newMsgId: Long = -1L,
+    newStatus: String,
+    simLabel: String? = null,
+  ): List<NotifMsg> = list.map { m ->
+    val hit = (matchId != null && m.id == matchId) || (matchMsgId > 0L && m.msgId == matchMsgId)
+    if (!hit) m
+    else m.copy(
+      msgId = if (newMsgId > 0L) newMsgId else m.msgId,
+      status = newStatus,
+      simLabel = simLabel ?: m.simLabel,
+    )
+  }
+
+  /** Formats an outgoing notification reply with SIM name and Sending/Sent/Not sent state. */
+  fun formatOutgoingText(text: String, status: String?, simLabel: String?): String {
+    val sim = simLabel?.takeIf { it.isNotBlank() }
+    return when {
+      status == null || status == STATUS_SENT -> if (sim != null) "$text\nSent · $sim" else text
+      status == STATUS_SENDING -> if (sim != null) "$text\nSending… · $sim" else "$text\nSending…"
+      status.startsWith(STATUS_FAILED) -> if (sim != null) "$text\n$status · $sim" else "$text\n$status"
+      else -> if (sim != null) "$text\n$status · $sim" else "$text\n$status"
+    }
+  }
+
+  private fun escField(s: String): String =
+    s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+
+  private fun unescField(s: String): String {
+    val sb = StringBuilder(s.length)
+    var i = 0
+    while (i < s.length) {
+      val ch = s[i]
+      if (ch == '\\' && i + 1 < s.length) {
+        when (s[i + 1]) {
+          'n' -> sb.append('\n')
+          't' -> sb.append('\t')
+          '\\' -> sb.append('\\')
+          else -> sb.append(s[i + 1])
+        }
+        i += 2
+      } else {
+        sb.append(ch)
+        i++
+      }
+    }
+    return sb.toString()
+  }
+
+  /** Compact line-based encoding safe for SharedPreferences (no external JSON dependency). */
+  fun encodeThread(list: List<NotifMsg>): String =
+    list.joinToString("\n") { m ->
+      listOf(
+        escField(m.id),
+        m.msgId.toString(),
+        m.at.toString(),
+        if (m.fromMe) "1" else "0",
+        escField(m.status.orEmpty()),
+        escField(m.simLabel.orEmpty()),
+        escField(m.text),
+      ).joinToString("\t")
+    }
+
+  fun decodeThread(raw: String?): List<NotifMsg> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val out = ArrayList<NotifMsg>()
+    for (line in raw.split("\n")) {
+      if (line.isBlank()) continue
+      val parts = line.split("\t", limit = 7)
+      if (parts.size < 7) continue
+      val msgId = parts[1].toLongOrNull() ?: -1L
+      val at = parts[2].toLongOrNull() ?: continue
+      out += NotifMsg(
+        id = unescField(parts[0]),
+        msgId = msgId,
+        at = at,
+        fromMe = parts[3] == "1",
+        status = unescField(parts[4]).takeIf { it.isNotEmpty() },
+        simLabel = unescField(parts[5]).takeIf { it.isNotEmpty() },
+        text = unescField(parts[6]),
+      )
+    }
+    return out
   }
 }

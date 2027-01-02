@@ -18,7 +18,7 @@ import {
 import { useLive } from '../../db/events';
 import { latestTxnAt, ledgerBetween, listAccounts, spendTxns } from '../../db/repo';
 import { displayAccountIssuer } from '../AccountCard';
-import { categoryOf, CategoryIcon, Empty, Ionicons, ProgressBar, SectionTitle, TopBar, useCardStyle } from '../components';
+import { categoryOf, CategoryIcon, Empty, Ionicons, ProgressBar, SectionTitle, TopBar, useBottomInset, useCardStyle } from '../components';
 import type { AccountRowV2 } from '../data';
 import { formatPaise, listTime } from '../format';
 import { NATIVE, PressableScale } from '../motion';
@@ -158,6 +158,7 @@ function AnalyticsBody({
 }: AnalyticsBodyProps) {
   const { colors, fonts, radii, reduceMotion } = useTheme();
   const cardStyle = useCardStyle();
+  const bottomPad = useBottomInset(28);
   const defaultGran: Granularity = initialGranularity ?? (initialAccountKey ? 'day' : 'month');
   const [granularity, setGranularity] = useState<Granularity>(defaultGran);
   const [anchorNow, setAnchorNow] = useState<number>(() => initialMonthStart ?? Date.now());
@@ -359,7 +360,7 @@ function AnalyticsBody({
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-analytics">
       {asTab ? <TopBar title="Analytics" /> : null}
-      <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: asTab ? 36 : bottomPad }}>
         <View style={[styles.segment, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, borderRadius: radii.button }]} accessibilityRole="tablist">
           {OPTIONS.map((opt) => {
             const sel = opt.id === granularity;

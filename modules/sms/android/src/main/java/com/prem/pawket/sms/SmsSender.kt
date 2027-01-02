@@ -304,6 +304,9 @@ class SmsSentReceiver : BroadcastReceiver() {
         )
         if (agg == DeliveryStatus.STATUS_COMPLETE) {
           SmsStore.setType(app, uri, SmsStore.TYPE_SENT, onlyIfType = SmsStore.TYPE_OUTBOX)
+          SmsStore.byUri(app, uri)?.threadId?.let { tid ->
+            Notifier.updateOutgoingStatus(app, tid, address, msgId, ok = true, reason = null, subId = subId)
+          }
           Bridge.emit(Bridge.EVENT_CHANGED)
         }
       }
@@ -336,8 +339,12 @@ class SmsSentReceiver : BroadcastReceiver() {
     }
     if (firstFailure) {
       val threadId = uri?.let { SmsStore.byUri(app, it)?.threadId }
-      Notifier.ensureChannels(app)
-      Notifier.showSendFailed(app, address, threadId, reason)
+      if (threadId != null && msgId > 0L && Notifier.hasActiveConversation(app, threadId)) {
+        Notifier.updateOutgoingStatus(app, threadId, address, msgId, ok = false, reason = reason, subId = subId)
+      } else {
+        Notifier.ensureChannels(app)
+        Notifier.showSendFailed(app, address, threadId, reason)
+      }
     }
     Bridge.emit(Bridge.EVENT_CHANGED)
   }

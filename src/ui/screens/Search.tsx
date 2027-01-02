@@ -207,6 +207,7 @@ export function SearchScreen({ navigation, route }: RootProps<'Search'>) {
       <SectionList
         sections={sections}
         keyExtractor={(it) => (it.kind === 'thread' ? `t:${it.t.key}` : `m:${it.m.id}`)}
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 0) + 24 }}
         keyboardShouldPersistTaps="handled"
         stickySectionHeadersEnabled={false}
         renderSectionHeader={({ section }) => <SectionTitle>{section.title}</SectionTitle>}

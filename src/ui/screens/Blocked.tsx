@@ -3,19 +3,21 @@ import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
 import { listBlocked, setBlocked } from '../../db/repo';
-import { Avatar, Button, Empty } from '../components';
+import { Avatar, Button, Empty, useBottomInset } from '../components';
 import { toast } from '../dialogs';
 import type { RootProps } from '../navTypes';
 import { useTheme } from '../theme';
 
 export function BlockedScreen({ navigation }: RootProps<'Blocked'>) {
   const { colors } = useTheme();
+  const bottomPad = useBottomInset(24);
   const { data } = useLive(listBlocked, [], ['blocked']);
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-blocked">
       <FlatList
         data={data ?? []}
         keyExtractor={(t) => t.key}
+        contentContainerStyle={{ paddingBottom: bottomPad }}
         ListHeaderComponent={
           <Text style={{ color: colors.textMuted, margin: 16, fontSize: 13 }}>
             Messages from blocked senders are still saved but do not notify you and stay out of your inbox. Find them under the Spam filter.

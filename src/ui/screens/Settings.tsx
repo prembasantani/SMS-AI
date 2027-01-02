@@ -12,7 +12,7 @@ import { loadDemoData, rebuildFromSms, removeDemoData, syncNow, useSyncState } f
 import { accountName } from '../AccountCard';
 import { APP_NAME, TAGLINE } from '../brand/logo';
 import { Mark } from '../brand/Logo';
-import { Button, categoryOf, Ionicons, SectionTitle, Sheet, SheetRow, useCardStyle, type IconName } from '../components';
+import { Button, categoryOf, Ionicons, SectionTitle, Sheet, SheetRow, useBottomInset, useCardStyle, type IconName } from '../components';
 import {
   listAccountRules,
   openAppDetails,
@@ -113,6 +113,7 @@ type DefaultState = 'checking' | 'default' | 'not-default' | 'unavailable';
 
 export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
   const { colors, pref, setPref, theme, setThemeId, accent, setAccent, dark, fonts } = useTheme();
+  const bottomPad = useBottomInset(32);
   const sync = useSyncState();
   const available = smsAvailable();
   const [defState, setDefState] = useState<DefaultState>('checking');
@@ -195,7 +196,7 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
   const version = appJson.expo.version;
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={{ paddingBottom: 48 }} testID="screen-settings">
+    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} contentContainerStyle={{ paddingBottom: bottomPad }} testID="screen-settings">
       <SectionTitle>Theme</SectionTitle>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12 }} accessibilityRole="radiogroup" testID="theme-list">
         {listThemes().map((t) => (

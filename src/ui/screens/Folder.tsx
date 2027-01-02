@@ -3,7 +3,7 @@ import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
 import { deleteThread, listFolder, setThreadFolder, type ThreadFolder, type ThreadRow } from '../../db/repo';
-import { Avatar, Button, Empty, IconButton } from '../components';
+import { Avatar, Button, Empty, IconButton, useBottomInset } from '../components';
 import { confirm, errorText, info, toast } from '../dialogs';
 import { listTime } from '../format';
 import type { RootProps } from '../navTypes';
@@ -18,6 +18,7 @@ const NOTE: Record<ThreadFolder, string> = {
 export function FolderScreen({ route, navigation }: RootProps<'Folder'>) {
   const { folder } = route.params;
   const { colors } = useTheme();
+  const bottomPad = useBottomInset(24);
   const { data } = useLive(() => listFolder(folder), [folder], ['messages']);
 
   const forever = async (t: ThreadRow) => {
@@ -34,6 +35,7 @@ export function FolderScreen({ route, navigation }: RootProps<'Folder'>) {
       <FlatList
         data={data ?? []}
         keyExtractor={(t) => t.key}
+        contentContainerStyle={{ paddingBottom: bottomPad }}
         ListHeaderComponent={<Text style={{ color: colors.textMuted, margin: 16, fontSize: 13 }}>{NOTE[folder]}</Text>}
         renderItem={({ item }) => (
           <View style={[styles.row, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>

@@ -31,8 +31,24 @@ async function openLaunchTarget(): Promise<void> {
   const address = target.addresses[0] ?? null;
   const key = await findThreadKey(target.threadId, address);
   const go = () => {
-    if (key && !target.body) navRef.navigate('Thread', { key, address: address ?? undefined });
-    else navRef.navigate('Compose', { address: address ?? undefined, body: target.body ?? undefined });
+    // Anchor notifications and external links onto Home (Messages) so Back always returns Home first.
+    if (key && !target.body) {
+      navRef.reset({
+        index: 1,
+        routes: [
+          { name: 'Tabs', params: { screen: 'Messages' } },
+          { name: 'Thread', params: { key, address: address ?? undefined } },
+        ],
+      });
+    } else {
+      navRef.reset({
+        index: 1,
+        routes: [
+          { name: 'Tabs', params: { screen: 'Messages' } },
+          { name: 'Compose', params: { address: address ?? undefined, body: target.body ?? undefined } },
+        ],
+      });
+    }
   };
   if (navRef.isReady()) go();
   else setTimeout(go, 500);

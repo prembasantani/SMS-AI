@@ -6,7 +6,7 @@ import { CATEGORIES } from '../../core';
 import type { Direction } from '../../core/types';
 import { parseRupees } from '../../db/ledger';
 import { deleteCash, getTxn, saveCash } from '../../db/repo';
-import { Button, Chip, IconButton, SectionTitle, type IconName } from '../components';
+import { Button, Chip, IconButton, SectionTitle, useBottomInset, type IconName } from '../components';
 import { confirm, errorText, info, toast } from '../dialogs';
 import { dueLabel, time12 } from '../format';
 import type { RootProps } from '../navTypes';
@@ -20,6 +20,7 @@ export function CashScreen({ route, navigation }: RootProps<'Cash'>) {
   const id = route.params?.id;
   const { colors } = useTheme();
   const headerHeight = useHeaderHeight();
+  const bottomPad = useBottomInset(24);
   const [direction, setDirection] = useState<Direction>('debit');
   const [amount, setAmount] = useState('');
   const [categoryId, setCategoryId] = useState('food');
@@ -62,7 +63,7 @@ export function CashScreen({ route, navigation }: RootProps<'Cash'>) {
 
   return (
     <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-cash">
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: bottomPad }} keyboardShouldPersistTaps="handled">
         <View style={[styles.segment, { borderColor: colors.border }]} accessibilityRole="radiogroup">
           {(['debit', 'credit'] as Direction[]).map((d) => (
             <Pressable

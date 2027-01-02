@@ -180,9 +180,19 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   }, [matches]);
 
   useLayoutEffect(() => {
+    const goBackHome = route.params.fromCompose
+      ? () => navigation.navigate('Tabs', { screen: 'Messages' })
+      : undefined;
     navigation.setOptions({
       title: name,
       headerTitle: () => <ThreadTitle name={name} seed={key} isPhone={isPhone} address={address} />,
+      ...(goBackHome
+        ? {
+            headerLeft: () => (
+              <IconButton icon="arrow-back" label="Back to Messages" onPress={goBackHome} testID="thread-back-home" color={colors.onHeader} />
+            ),
+          }
+        : {}),
       headerRight: () => (
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <IconButton
@@ -195,7 +205,7 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
         </View>
       ),
     });
-  }, [navigation, name, key, isPhone, address]);
+  }, [navigation, name, key, isPhone, address, route.params.fromCompose, colors.onHeader]);
 
   useEffect(() => {
     if (thread && thread.unread > 0) void markThreadRead(key);
