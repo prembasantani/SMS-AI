@@ -84,7 +84,7 @@ describe('migration v1 -> v2 in place', () => {
 
     // first start of v2: the parser version changed, so stored messages are analysed again
     await syncNow();
-    expect(await repo.getSetting('parser.version')).toBe('3');
+    expect(await repo.getSetting('parser.version')).toBe('4');
     const rbl = (await repo.getTxn('i|RBLBNK|1|a'))!;
     expect(rbl.acct).toBe('rbl:credit_card:4723');
     expect(rbl.parsed_by).toBe('template:rbl.card_mask_first');

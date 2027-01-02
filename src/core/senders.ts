@@ -119,7 +119,7 @@ export const ISSUERS: Issuer[] = [
   { id: 'freecharge', name: 'Freecharge', kinds: ['wallet'], headers: ['FCHRGE', 'FRCHRG', 'FREECH'], body: b('\\bfreecharge\\b') },
   { id: 'airtelpb', name: 'Airtel Payments Bank', kinds: ['bank', 'wallet'], headers: ['AIRBNK', 'AIRPBK', 'APBSMS'], body: b('\\bairtel payments bank\\b') },
   { id: 'nsdlpb', name: 'NSDL Payments Bank', kinds: ['bank'], headers: ['NSDLPB', 'NSDLPY'], body: b('\\bnsdl\\s*payments?\\s*bank\\b|\\bNSDLPB\\b') },
-  { id: 'jiopb', name: 'Jio Payments Bank', kinds: ['bank'], headers: ['JIOPBK', 'JIOPB'], body: b('\\bjio payments bank\\b') },
+  { id: 'jiopb', name: 'Jio Payments Bank', kinds: ['bank'], headers: ['JIOPBK', 'JIOPB'], body: b('\\bjio payments bank\\b|\\bjpbl\\b') },
   { id: 'olamoney', name: 'Ola Money', kinds: ['wallet'], headers: ['OLAMNY', 'OLAMON'], body: b('\\bola money\\b') },
 ];
 

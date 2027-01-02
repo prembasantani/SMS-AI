@@ -597,13 +597,40 @@ function followMerge(key: string, merges: Map<string, string>): string {
   return cur;
 }
 
+/**
+ * The user's clubbing plus the automatic rule: bank accounts whose numbers end in the same 3 digits are one
+ * account, named after the one with the most transactions. Two different full numbers from the same bank
+ * are never clubbed. A row pointing at itself means "keep separate" (written when the user unclubs).
+ */
 async function loadMergeMap(): Promise<Map<string, string>> {
-  try {
-    const rows = await db().getAllAsync<{ source_key: string; target_key: string }>('SELECT source_key, target_key FROM account_merges');
-    return new Map(rows.map((r) => [r.source_key, r.target_key]));
-  } catch {
-    return new Map();
+  const rows = await db().getAllAsync<{ source_key: string; target_key: string }>('SELECT source_key, target_key FROM account_merges');
+  const merges = new Map(rows.map((r) => [r.source_key, r.target_key]));
+
+  const accounts = await db().getAllAsync<AccountDbRow>(`${ACCOUNT_SELECT} WHERE a.resolved_key = a.key`);
+  const count = new Map(accounts.map((a) => [a.key, a.txn_count]));
+  for (const [from] of merges) {
+    const to = followMerge(from, merges);
+    if (to !== from) count.set(to, (count.get(to) ?? 0) + (count.get(from) ?? 0));
   }
+  const groups = new Map<string, AccountDbRow[]>();
+  for (const a of accounts) {
+    if (keyKind(a.key) !== 'bank' || a.last.length < 3 || merges.has(a.key)) continue;
+    const id = `${a.source}|${a.last.slice(-3)}`;
+    groups.set(id, [...(groups.get(id) ?? []), a]);
+  }
+  for (const group of groups.values()) {
+    const [main, ...rest] = group.sort(
+      (x, y) => count.get(y.key)! - count.get(x.key)! || y.last.length - x.last.length || y.last_seen - x.last_seen || x.key.localeCompare(y.key),
+    );
+    const members = [main];
+    const conflicts = (a: AccountDbRow) => members.some((m) => m.issuer_id === a.issuer_id && m.last.length >= 4 && a.last.length >= 4 && m.last !== a.last);
+    for (const a of rest) {
+      if (conflicts(a)) continue;
+      members.push(a);
+      merges.set(a.key, main.key);
+    }
+  }
+  return merges;
 }
 
 /** Adds debit-card links and resolves user-clubbed account merges (non-destructively). */
@@ -631,7 +658,12 @@ function withLinksAndMerges(rows: AccountDbRow[], merges: Map<string, string>): 
     let linkedTo: string | null = null;
     let linkAuto = false;
     if (isDebitCard) {
-      const same = banks.filter((b) => b.source === r.source && b.issuer_id === r.issuer_id);
+      // a clubbed account also answers to the issuers folded into it
+      const same = banks.filter(
+        (b) =>
+          b.source === r.source &&
+          (b.issuer_id === r.issuer_id || (mergedInto.get(b.key) ?? []).some((m) => parseKey(unprefixed(m.key))?.issuerId === r.issuer_id)),
+      );
       if (link_set === 1) linkedTo = effectiveUserLink && banks.some((b) => b.key === effectiveUserLink) ? effectiveUserLink : null;
       else if (same.length === 1) {
         linkedTo = same[0].key;
@@ -1916,9 +1948,11 @@ export async function mergeAccounts(sourceKey: string, targetKey: string, displa
 
 /** Reverses a clubbing: `sourceKey` becomes its own account again with all of its transactions intact. */
 export async function unmergeAccount(sourceKey: string): Promise<void> {
-  await write(async (d) => {
-    await d.runAsync('DELETE FROM account_merges WHERE source_key = ?', sourceKey);
-  }, { transaction: false });
+  // pointing at itself keeps the automatic rule from clubbing it again
+  await write(
+    (d) => d.runAsync('INSERT OR REPLACE INTO account_merges (source_key, target_key, created_at) VALUES (?, ?, ?)', sourceKey, sourceKey, Date.now()),
+    { transaction: false },
+  );
   emit('money', 'messages');
 }
 

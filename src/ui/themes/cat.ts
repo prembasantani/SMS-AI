@@ -2,14 +2,35 @@ import { CatEars, CatMascot, Paw } from './art';
 import { FONTS } from './fonts';
 import type { ThemeDef } from './types';
 
-/** Warm and playful: cream paper, ginger accent, a tabby mascot, cat ears on titles, paw prints. */
+/** The default: deep green pages, white and light-green text, a tabby mascot, cat ears on titles, paw prints. */
+const GREEN = {
+  bg: '#0F3B2E',
+  surface: '#16493A',
+  surfaceAlt: '#1E5645',
+  text: '#F4FBF6',
+  textMuted: '#BFDCCB',
+  border: '#2C6652',
+  bubbleIn: '#1E5645',
+  header: '#0F3B2E',
+  tabBar: '#0F3B2E',
+  danger: '#FFA596',
+  success: '#86E8AE',
+  warning: '#FFD27A',
+};
+/** text on the light fills is the deep green, never black */
+const INK = '#08271D';
+
 export const cat: ThemeDef = {
   id: 'cat',
   name: 'Cat',
-  blurb: 'Warm, playful, with a ginger tabby.',
-  accents: ['#D2642A', '#C24E6E', '#4F8A5B', '#9A6A3A', '#2E8480', '#5B6B7A'],
-  light: { bg: '#FBF3E8', surface: '#FFFAF3', surfaceAlt: '#F4E7D6', text: '#3A2A1F', textMuted: '#7F6A59', border: '#EBD9C3', bubbleIn: '#FFFFFF' },
-  dark: { bg: '#18120F', surface: '#221A15', surfaceAlt: '#2E241D', text: '#F4E8DC', textMuted: '#B59E8A', border: '#3A2E26', bubbleIn: '#2E241D' },
+  blurb: 'Green, playful, with a tabby.',
+  accents: ['#B4531A', '#A8456A', '#24707A', '#7D5A2E', '#52657A', '#1F6F4A'],
+  // one green palette whatever the phone's light / dark setting
+  alwaysDark: true,
+  light: GREEN,
+  dark: GREEN,
+  // links and icons are light green whatever accent is picked; the accent colours the fills
+  tweak: (c) => ({ ...c, primary: '#A8F0C6', primarySoft: '#23604C', onPrimarySoft: '#E9FFF2', onDanger: INK, onSuccess: INK, onWarning: INK }),
   radii: { card: 22, button: 22, chip: 14, sheet: 28, bubble: 20, avatar: 'squircle' },
   elevation: { card: 1, raised: 5, shadow: 0.1 },
   type: { display: FONTS.grotesk, heading: FONTS.grotesk, mono: FONTS.mono, sectionCase: 'none', headingTracking: 0 },

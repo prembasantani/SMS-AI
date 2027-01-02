@@ -47,9 +47,10 @@ function fontStyle(family: string | undefined, fallbackWeight: TextStyle['fontWe
 
 function makeCtx(theme: ThemeDef, dark: boolean, accentIn: string | null, pref: ThemePref, reduceMotion: boolean, setters: Pick<ThemeCtx, 'setPref' | 'setThemeId' | 'setAccent'>): ThemeCtx {
   const accent = accentIn && theme.accents.includes(accentIn) ? accentIn : theme.accents[0];
+  const isDark = dark || !!theme.alwaysDark;
   return {
-    colors: buildColors(theme, dark ? 'dark' : 'light', accent),
-    dark,
+    colors: buildColors(theme, isDark ? 'dark' : 'light', accent),
+    dark: isDark,
     pref,
     theme,
     accent,

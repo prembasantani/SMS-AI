@@ -2,7 +2,7 @@
  * Theme registry. A theme is one ThemeDef file in this folder plus one registerTheme() line in index.ts.
  * Animal themes add a Mascot, a TitleAccent and an Ornament under `deco`; everything else is tokens.
  */
-import { alpha, mix, onColor, readable } from './color';
+import { contrast, alpha, mix, onColor, readable } from './color';
 import type { BasePalette, Colors, Mode, ThemeDef } from './types';
 
 const themes: ThemeDef[] = [];
@@ -17,7 +17,7 @@ export function listThemes(): readonly ThemeDef[] {
   return themes;
 }
 
-export const DEFAULT_THEME = 'classic';
+export const DEFAULT_THEME = 'cat';
 
 export function getTheme(id: string | null | undefined): ThemeDef {
   return themes.find((t) => t.id === id) ?? themes.find((t) => t.id === DEFAULT_THEME) ?? themes[0];
@@ -83,8 +83,29 @@ export function buildColors(def: ThemeDef, mode: Mode, accentIn?: string | null)
   };
   const out = def.tweak ? def.tweak(c, mode, accent) : c;
   // Guarantee readable foregrounds even if a theme's tweak() altered header, tabBar or bubbles.
+  // Coloured fills (buttons, logo tile, sent bubbles) always carry white text: deepen the fill until it reads.
+  const deepen = (hex: string) => {
+    let v = hex;
+    for (let i = 1; i <= 20 && contrast(v, '#FFFFFF') < 4.6; i++) v = mix(hex, '#000000', i * 0.04);
+    return v;
+  };
+  // text colours must read on the page as well as on cards
+  const onBoth = (fg: string) => readable(readable(fg, out.surface), out.bg);
+  const primaryText = onBoth(out.primary);
+  const solid = deepen(out.accent);
+  const sent = deepen(out.bubbleOut);
   return {
     ...out,
+    primary: primaryText,
+    success: onBoth(out.success),
+    danger: onBoth(out.danger),
+    // on a light primary (dark palettes) the text is the page colour rather than black
+    onPrimary: contrast(primaryText, '#FFFFFF') >= 4.5 ? '#FFFFFF' : readable(out.bg, primaryText),
+    accent: solid,
+    onAccent: '#FFFFFF',
+    bubbleOut: sent,
+    onBubbleOut: '#FFFFFF',
+    onBubbleOutMuted: alpha('#FFFFFF', 0.82),
     onHeader: readable(out.onHeader, out.header),
     onTabBar: readable(out.onTabBar, out.tabBar),
     onBubbleIn: readable(out.onBubbleIn, out.bubbleIn),

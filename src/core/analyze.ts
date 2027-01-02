@@ -397,7 +397,8 @@ export function analyze(sms: RawSms, overrides?: CategoryOverrides, opts: Analyz
   const issuer = issuerFromSender(sender);
   const known = issuer ? null : knownSender(sender);
   const body = collapse(sms.body ?? '');
-  const core = stripFooter(body);
+  // "A/C. 1150/XXXXX735": the leading number is a scheme or branch code, the masked one is the account
+  const core = stripFooter(body).replace(/\b(a\/c\.?|acct\.?|account)\s*\d{2,6}\/(?=[Xx*]+\d{3,6})/gi, '$1 ');
   const senderUnknown = !sender.isPhone && !sender.isShortCode && !issuer && !known;
   const ctx: Ctx = { sms, sender, issuer, known, senderUnknown, body, core, overrides };
 

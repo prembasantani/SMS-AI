@@ -24,12 +24,13 @@ describe('account picker & ghost zero-transaction filtering', () => {
     expect(filterPickerAccounts(accounts, 'ghost:bank:0000').map((a) => a.key)).toContain('ghost:bank:0000');
   });
 
-  it('hasAccountActivity keeps accounts with transactions, linked-card txns, balances, limits, or statement dues', () => {
+  it('hasAccountActivity keeps accounts with transactions, linked-card txns or a user entry', () => {
     const empty = { key: 'a:bank:1', txn_count: 0, linkedCards: [], balance_paise: null, avail_limit_paise: null };
     expect(hasAccountActivity(empty, [empty], null)).toBe(false);
-    expect(hasAccountActivity(empty, [empty], { balancePaise: 1000 })).toBe(true);
-    expect(hasAccountActivity(empty, [empty], { availableLimitPaise: 50000 })).toBe(true);
-    expect(hasAccountActivity(empty, [empty], { statementDuePaise: 12000 })).toBe(true);
+    // a balance, limit or due stated for a number with no transactions does not make a ledger
+    expect(hasAccountActivity(empty, [empty], { balancePaise: 1000, source: 'bank' })).toBe(false);
+    expect(hasAccountActivity(empty, [empty], { availableLimitPaise: 50000, statementDuePaise: 12000 })).toBe(false);
+    expect(hasAccountActivity(empty, [empty], { balancePaise: 1000, source: 'user' })).toBe(true);
     expect(hasAccountActivity({ ...empty, txn_count: 1 }, [empty], null)).toBe(true);
   });
 });

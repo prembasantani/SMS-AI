@@ -64,12 +64,12 @@ describe('v4 account clubbing/merging (non-destructive & reversible)', () => {
 
     await importMessages([
       m('AX-ICICIT', 'ICICI Bank Acct XX417 debited for Rs 100.00 on 05-Dec-26. Avl Bal: Rs 500.00.', t1),
-      m('VM-SBIINB', 'Your A/c XX8417 debited by Rs.50.00 on 06-Dec-26. UPI Ref 111122223333.', t2),
+      m('VM-SBIINB', 'Your A/c XX8999 debited by Rs.50.00 on 06-Dec-26. UPI Ref 111122223333.', t2),
     ], 'device');
 
     const before = await repo.listAccounts();
     const icici = before.find((a) => a.key === 'icici:bank:417')!;
-    const sbi = before.find((a) => a.key === 'sbi:bank:8417')!;
+    const sbi = before.find((a) => a.key === 'sbi:bank:8999')!;
     expect(icici).toBeTruthy();
     expect(sbi).toBeTruthy();
 
@@ -80,7 +80,7 @@ describe('v4 account clubbing/merging (non-destructive & reversible)', () => {
     expect(after).toHaveLength(1);
     expect(after[0].key).toBe('icici:bank:417');
     expect(after[0].displayName).toBe('ICICI Bank');
-    expect(after[0].mergedKeys).toEqual(['sbi:bank:8417']);
+    expect(after[0].mergedKeys).toEqual(['sbi:bank:8999']);
     expect(after[0].txn_count).toBe(2);
 
     const bals = await repo.accountBalances(t2 + 1000);
@@ -93,9 +93,9 @@ describe('v4 account clubbing/merging (non-destructive & reversible)', () => {
     const stmt = await repo.statement('icici:bank:417', 50);
     expect(stmt).toHaveLength(2);
 
-    // Future SMS under sbi:bank:8417 automatically routes into the clubbed ledger & balance (450 - 25 = 425)
+    // Future SMS under sbi:bank:8999 automatically routes into the clubbed ledger & balance (450 - 25 = 425)
     await importMessages([
-      m('VM-SBIINB', 'Your A/c XX8417 debited by Rs.25.00 on 07-Dec-26. UPI Ref 444455556666.', t3),
+      m('VM-SBIINB', 'Your A/c XX8999 debited by Rs.25.00 on 07-Dec-26. UPI Ref 444455556666.', t3),
     ], 'device');
     const bals2 = await repo.accountBalances(t3 + 1000);
     expect(bals2).toHaveLength(1);
@@ -103,10 +103,10 @@ describe('v4 account clubbing/merging (non-destructive & reversible)', () => {
     expect((await repo.statement('icici:bank:417', 50))).toHaveLength(3);
 
     // Reversing restores both accounts cleanly with all transactions intact
-    await repo.unmergeAccount('sbi:bank:8417');
+    await repo.unmergeAccount('sbi:bank:8999');
     const unclubbed = await repo.listAccounts();
     expect(unclubbed).toHaveLength(2);
     expect(unclubbed.find((a) => a.key === 'icici:bank:417')?.txn_count).toBe(1);
-    expect(unclubbed.find((a) => a.key === 'sbi:bank:8417')?.txn_count).toBe(2);
+    expect(unclubbed.find((a) => a.key === 'sbi:bank:8999')?.txn_count).toBe(2);
   });
 });

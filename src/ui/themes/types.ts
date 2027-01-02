@@ -136,6 +136,8 @@ export interface ThemeDef {
   type: Typography;
   motion: Motion;
   deco: Decorations;
+  /** the theme has a single dark palette and ignores the light / dark setting */
+  alwaysDark?: boolean;
   /** optional hook to tweak the derived colours (e.g. a tinted header) */
   tweak?: (c: Colors, mode: Mode, accent: string) => Colors;
 }

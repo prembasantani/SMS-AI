@@ -844,11 +844,12 @@ export interface FilterableBalance {
   outstandingPaise?: number | null;
   statementDuePaise?: number | null;
   source?: 'bank' | 'user' | 'txns' | null;
+  liabilityKind?: 'user' | 'txns' | null;
 }
 
 /**
- * Returns true if an account represents real activity or a known balance/limit/due,
- * filtering out pure 0-transaction ghost shells created from reminder-only SMS or emptied accounts.
+ * True when the account has transactions or a user entry. Accounts known only from a number in a balance,
+ * limit or reminder message are hidden.
  */
 export function hasAccountActivity<A extends FilterableAccount>(
   a: A,
@@ -860,11 +861,8 @@ export function hasAccountActivity<A extends FilterableAccount>(
     const childHasTxn = a.linkedCards.some((ck) => (allAccounts.find((x) => x.key === ck)?.txn_count ?? 0) > 0);
     if (childHasTxn) return true;
   }
-  if (balance?.balancePaise != null || balance?.availableLimitPaise != null || balance?.outstandingPaise != null) return true;
-  if (balance?.statementDuePaise != null && balance.statementDuePaise > 0) return true;
-  if (balance?.source === 'user' || balance?.source === 'bank') return true;
-  if (a.balance_paise != null || a.avail_limit_paise != null) return true;
-  return false;
+  // no transactions: only something the user entered keeps the ledger visible
+  return balance?.source === 'user' || balance?.liabilityKind === 'user';
 }
 
 /**

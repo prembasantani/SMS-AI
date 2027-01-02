@@ -1,11 +1,11 @@
 import { FONTS } from './fonts';
 import type { ThemeDef } from './types';
 
-/** Clean and quiet: cool neutrals, forest accent, soft cards. The default. */
+/** Clean and quiet: cool neutrals, forest accent, soft cards. */
 export const classic: ThemeDef = {
   id: 'classic',
   name: 'Classic',
-  blurb: 'Clean and calm. The default.',
+  blurb: 'Clean and calm.',
   accents: ['#0B7A5C', '#1F63C6', '#C2410C', '#B4235A', '#8A6A00', '#3F4A55'],
   light: { bg: '#F1F4F2', surface: '#FFFFFF', surfaceAlt: '#E9EEEB', text: '#13201A', textMuted: '#5A6A63', border: '#DFE6E2' },
   dark: { bg: '#0B110F', surface: '#131B18', surfaceAlt: '#1B2521', text: '#E5EDE9', textMuted: '#91A39B', border: '#24312C', bubbleIn: '#1B2521' },
