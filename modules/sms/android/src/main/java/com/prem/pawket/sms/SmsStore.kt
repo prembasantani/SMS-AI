@@ -30,10 +30,71 @@ object SmsStore {
     val status: Int = DeliveryStatus.STATUS_NONE,
   )
 
+  data class StoreResult(
+    val uri: Uri?,
+    val row: Row?,
+    val diagnostic: String?,
+  )
+
+  fun defaultSmsPackage(context: Context): String? =
+    try {
+      Telephony.Sms.getDefaultSmsPackage(context)
+    } catch (e: Exception) {
+      "error:${e.javaClass.simpleName}:${e.message}"
+    }
+
   fun isDefault(context: Context): Boolean =
     Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
 
-  fun insertInbox(
+  private fun formatAttemptError(label: String, e: Exception): String =
+    "$label failed (${e.javaClass.simpleName}: ${e.message ?: "no message"})"
+
+  private fun tryInsert(context: Context, label: String, uri: Uri, values: ContentValues, notes: MutableList<String>): Uri? =
+    try {
+      val inserted = context.contentResolver.insert(uri, values)
+      if (inserted == null) notes += "$label returned null"
+      inserted
+    } catch (e: Exception) {
+      Log.e(TAG, "$label insert failed", e)
+      notes += formatAttemptError(label, e)
+      null
+    }
+
+  private fun readBack(context: Context, uri: Uri, notes: MutableList<String>): Row? {
+    val row = try {
+      byUri(context, uri)
+    } catch (e: Exception) {
+      Log.e(TAG, "readBack byUri failed for $uri", e)
+      notes += formatAttemptError("readBack($uri)", e)
+      null
+    }
+    if (row != null) return row
+
+    // Diagnose why byUri returned null (e.g. bad projection column vs row not persisted).
+    val id = try { ContentUris.parseId(uri) } catch (_: Exception) { -1L }
+    if (id <= 0L) {
+      notes += "readBack: invalid id from uri=$uri"
+      return null
+    }
+    val probe = try {
+      context.contentResolver.query(
+        Telephony.Sms.CONTENT_URI,
+        arrayOf(Telephony.Sms._ID, Telephony.Sms.THREAD_ID, Telephony.Sms.TYPE),
+        "${Telephony.Sms._ID}=?",
+        arrayOf(id.toString()),
+        null,
+      )?.use { c ->
+        if (c.moveToFirst()) "exists(id=${c.getLong(0)}, thread=${c.getLong(1)}, type=${c.getInt(2)})"
+        else "query empty"
+      } ?: "query returned null"
+    } catch (e: Exception) {
+      formatAttemptError("readBackProbe", e)
+    }
+    notes += "readBack($uri): row null; probe=$probe"
+    return null
+  }
+
+  fun insertInboxDetailed(
     context: Context,
     address: String,
     body: String,
@@ -42,7 +103,9 @@ object SmsStore {
     serviceCenter: String?,
     protocol: Int?,
     replyPathPresent: Boolean?,
-  ): Uri? {
+  ): StoreResult {
+    val defPkg = defaultSmsPackage(context)
+    val notes = mutableListOf("default=${defPkg ?: "none"} self=${context.packageName}")
     val values = ContentValues().apply {
       put(Telephony.Sms.ADDRESS, address)
       put(Telephony.Sms.BODY, body)
@@ -56,41 +119,81 @@ object SmsStore {
       protocol?.let { put(Telephony.Sms.PROTOCOL, it) }
       replyPathPresent?.let { put(Telephony.Sms.REPLY_PATH_PRESENT, if (it) 1 else 0) }
     }
-    return try {
-      context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
-    } catch (e: Exception) {
-      Log.e(TAG, "inbox insert failed", e)
-      null
+    var uri = tryInsert(context, "inbox(full)", Telephony.Sms.Inbox.CONTENT_URI, values, notes)
+    if (uri == null) {
+      val minimal = ContentValues().apply {
+        put(Telephony.Sms.ADDRESS, address)
+        put(Telephony.Sms.BODY, body)
+        put(Telephony.Sms.DATE, System.currentTimeMillis())
+        put(Telephony.Sms.READ, 0)
+        put(Telephony.Sms.SEEN, 0)
+        put(Telephony.Sms.TYPE, TYPE_INBOX)
+      }
+      uri = tryInsert(context, "inbox(min)", Telephony.Sms.Inbox.CONTENT_URI, minimal, notes)
+        ?: tryInsert(context, "sms(inbox-min)", Telephony.Sms.CONTENT_URI, minimal, notes)
     }
+    if (uri == null) {
+      val diag = notes.joinToString(" | ")
+      Log.e(TAG, "inbox save failed: $diag")
+      return StoreResult(null, null, diag)
+    }
+    val row = readBack(context, uri, notes)
+    val diag = if (row == null) notes.joinToString(" | ") else null
+    if (diag != null) Log.e(TAG, "inbox readBack failed: $diag")
+    return StoreResult(uri, row, diag)
   }
 
-  fun insertOutbox(context: Context, address: String, body: String, subId: Int): Uri? {
-    val values = ContentValues().apply {
+  fun insertInbox(
+    context: Context,
+    address: String,
+    body: String,
+    dateSent: Long,
+    subId: Int,
+    serviceCenter: String?,
+    protocol: Int?,
+    replyPathPresent: Boolean?,
+  ): Uri? = insertInboxDetailed(context, address, body, dateSent, subId, serviceCenter, protocol, replyPathPresent).uri
+
+  fun insertOutboxDetailed(context: Context, address: String, body: String, subId: Int): StoreResult {
+    val defPkg = defaultSmsPackage(context)
+    val notes = mutableListOf("default=${defPkg ?: "none"} self=${context.packageName} subId=$subId")
+    val now = System.currentTimeMillis()
+    val full = ContentValues().apply {
       put(Telephony.Sms.ADDRESS, address)
       put(Telephony.Sms.BODY, body)
-      put(Telephony.Sms.DATE, System.currentTimeMillis())
+      put(Telephony.Sms.DATE, now)
       put(Telephony.Sms.READ, 1)
       put(Telephony.Sms.SEEN, 1)
       put(Telephony.Sms.TYPE, TYPE_OUTBOX)
       put(Telephony.Sms.STATUS, DeliveryStatus.STATUS_PENDING)
       if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
     }
-    val first = try {
-      context.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, values)
-    } catch (e: Exception) {
-      Log.e(TAG, "outbox insert failed", e)
-      null
+    var uri = tryInsert(context, "outbox(full)", Telephony.Sms.Outbox.CONTENT_URI, full, notes)
+    if (uri == null) {
+      val minimal = ContentValues().apply {
+        put(Telephony.Sms.ADDRESS, address)
+        put(Telephony.Sms.BODY, body)
+        put(Telephony.Sms.DATE, now)
+        put(Telephony.Sms.READ, 1)
+        put(Telephony.Sms.SEEN, 1)
+        put(Telephony.Sms.TYPE, TYPE_OUTBOX)
+      }
+      uri = tryInsert(context, "outbox(min)", Telephony.Sms.Outbox.CONTENT_URI, minimal, notes)
+        ?: tryInsert(context, "sms(outbox-min)", Telephony.Sms.CONTENT_URI, minimal, notes)
     }
-    if (first != null) return first
-    values.remove(Telephony.Sms.STATUS)
-    values.remove(Telephony.Sms.SUBSCRIPTION_ID)
-    return try {
-      context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
-    } catch (e: Exception) {
-      Log.e(TAG, "plain outbox insert failed", e)
-      null
+    if (uri == null) {
+      val diag = notes.joinToString(" | ")
+      Log.e(TAG, "outbox save failed: $diag")
+      return StoreResult(null, null, diag)
     }
+    val row = readBack(context, uri, notes)
+    val diag = if (row == null) notes.joinToString(" | ") else null
+    if (diag != null) Log.e(TAG, "outbox readBack failed: $diag")
+    return StoreResult(uri, row, diag)
   }
+
+  fun insertOutbox(context: Context, address: String, body: String, subId: Int): Uri? =
+    insertOutboxDetailed(context, address, body, subId).uri
 
   /** Returns rows changed. [onlyIfType] guards against overwriting a FAILED with SENT. */
   fun setType(context: Context, uri: Uri, type: Int, errorCode: Int? = null, onlyIfType: Int? = null, notType: Int? = null): Int {

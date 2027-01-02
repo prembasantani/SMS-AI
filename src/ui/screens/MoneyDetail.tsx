@@ -240,33 +240,59 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
                     />
                   </View>
                 ) : null}
-                <Pressable
-                  onPress={() => navigation.navigate('Activity', { accountKey })}
-                  accessibilityRole="button"
-                  accessibilityLabel="View activity and edit history"
-                  testID="statement-activity-link"
-                  style={[styles.activityLink, { backgroundColor: colors.surface, borderColor: colors.border }]}
-                >
-                  <Ionicons name="time-outline" size={18} color={colors.primary} />
-                  <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }}>Activity & edit history</Text>
-                  <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-                </Pressable>
+                <View style={styles.acctActions}>
+                  <Pressable
+                    onPress={() => navigation.navigate('Analytics', { accountKey, granularity: 'day' })}
+                    accessibilityRole="button"
+                    accessibilityLabel="View analytics for this account"
+                    testID="statement-analytics-link"
+                    style={[styles.activityLink, { flex: 1, marginHorizontal: 0, backgroundColor: colors.surface, borderColor: colors.border }]}
+                  >
+                    <Ionicons name="bar-chart-outline" size={18} color={colors.primary} />
+                    <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }} numberOfLines={1}>Analytics</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => navigation.navigate('Activity', { accountKey })}
+                    accessibilityRole="button"
+                    accessibilityLabel="View activity and edit history"
+                    testID="statement-activity-link"
+                    style={[styles.activityLink, { flex: 1, marginHorizontal: 0, backgroundColor: colors.surface, borderColor: colors.border }]}
+                  >
+                    <Ionicons name="time-outline" size={18} color={colors.primary} />
+                    <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }} numberOfLines={1}>History</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                  </Pressable>
+                </View>
               </>
             ) : null}
             {isCash ? (
               <>
                 <Notice icon="information-circle-outline" text="Cash is entered by you only. Bank SMS never change it. ATM withdrawals show under the bank account." />
-                <Pressable
-                  onPress={() => navigation.navigate('Activity', { accountKey: CASH_ACCOUNT_KEY })}
-                  accessibilityRole="button"
-                  accessibilityLabel="View cash activity and edit history"
-                  testID="statement-activity-link"
-                  style={[styles.activityLink, { backgroundColor: colors.surface, borderColor: colors.border }]}
-                >
-                  <Ionicons name="time-outline" size={18} color={colors.primary} />
-                  <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }}>Activity & edit history</Text>
-                  <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
-                </Pressable>
+                <View style={styles.acctActions}>
+                  <Pressable
+                    onPress={() => navigation.navigate('Analytics', { accountKey: CASH_ACCOUNT_KEY, granularity: 'day' })}
+                    accessibilityRole="button"
+                    accessibilityLabel="View cash analytics"
+                    testID="statement-analytics-link"
+                    style={[styles.activityLink, { flex: 1, marginHorizontal: 0, backgroundColor: colors.surface, borderColor: colors.border }]}
+                  >
+                    <Ionicons name="bar-chart-outline" size={18} color={colors.primary} />
+                    <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }} numberOfLines={1}>Analytics</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => navigation.navigate('Activity', { accountKey: CASH_ACCOUNT_KEY })}
+                    accessibilityRole="button"
+                    accessibilityLabel="View cash activity and edit history"
+                    testID="statement-activity-link"
+                    style={[styles.activityLink, { flex: 1, marginHorizontal: 0, backgroundColor: colors.surface, borderColor: colors.border }]}
+                  >
+                    <Ionicons name="time-outline" size={18} color={colors.primary} />
+                    <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }} numberOfLines={1}>History</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                  </Pressable>
+                </View>
               </>
             ) : null}
             <MonthSwitcher

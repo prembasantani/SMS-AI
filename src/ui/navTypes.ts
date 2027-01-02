@@ -4,6 +4,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 export type TabParamList = {
   Messages: undefined;
   Money: undefined;
+  Analytics: undefined;
   Reminders: undefined;
   Budgets: undefined;
 };
@@ -15,7 +16,7 @@ export type RootStackParamList = {
   Search: { threadKey?: string; threadName?: string } | undefined;
   Statement: { accountKey: string };
   Activity: { accountKey: string };
-  Analytics: undefined;
+  Analytics: { accountKey?: string; granularity?: 'day' | 'week' | 'month'; monthStart?: number; showPayments?: boolean } | undefined;
   Category: { categoryId: string; monthStart: number };
   NeedsReview: undefined;
   Cash: { id?: string } | undefined;

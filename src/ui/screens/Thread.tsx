@@ -202,9 +202,13 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
     try {
       const row = await native.sendSms(address, body, subId);
       setText('');
+      const saved = row && row.id ? row : null;
       // the chat shows what was sent even when the phone refuses to store it
-      await recordSent(row ?? { id: `${LOCAL_PREFIX}${Date.now()}`, threadId: '', address, date: Date.now(), subId }, body);
-      if (!row) toast('Sent, but this phone did not save it. Only Pawket has a copy.');
+      await recordSent(saved ?? { id: `${LOCAL_PREFIX}${Date.now()}`, threadId: '', address, date: Date.now(), subId }, body);
+      if (!saved) {
+        const detail = row?.saveError ?? 'Native sendSms returned no row and no diagnostic.';
+        info('Sent, but not saved to phone', `Pawket kept a local copy.\n\n${detail}`);
+      }
       void syncNow();
     } catch (e) {
       info('Message not sent', errorText(e));

@@ -116,8 +116,40 @@ export function spendByAccount(txns: LedgerTxn[], range: { start: number; end: n
 
 export const OVERALL_BUDGET = 'overall';
 
+export interface ParsedBudgetId {
+  isOverall: boolean;
+  accountKeys: string[];
+  categoryId: string | null;
+}
+
+/**
+ * Encodes a budget scope into a deterministic string ID compatible with the existing `budgets(id, limit_paise)` table:
+ * - All accounts, all categories -> `'overall'`
+ * - All accounts, one category   -> `'<categoryId>'`
+ * - One or more accounts/cards   -> `'acct:<sortedKeys>::<categoryId|*>'`
+ */
+export function makeBudgetId(accountKeys: string[], categoryId: string | null): string {
+  const uniq = [...new Set(accountKeys.filter(Boolean))].sort();
+  if (uniq.length === 0) return categoryId && categoryId !== OVERALL_BUDGET ? categoryId : OVERALL_BUDGET;
+  return `acct:${uniq.join(',')}::${categoryId && categoryId !== OVERALL_BUDGET ? categoryId : '*'}`;
+}
+
+export function parseBudgetId(id: string): ParsedBudgetId {
+  if (id === OVERALL_BUDGET) return { isOverall: true, accountKeys: [], categoryId: null };
+  if (id.startsWith('acct:')) {
+    const body = id.slice(5);
+    const sep = body.indexOf('::');
+    const acctPart = sep >= 0 ? body.slice(0, sep) : body;
+    const catPart = sep >= 0 ? body.slice(sep + 2) : '*';
+    const accountKeys = acctPart.split(',').filter(Boolean);
+    const categoryId = catPart && catPart !== '*' ? catPart : null;
+    return { isOverall: false, accountKeys, categoryId };
+  }
+  return { isOverall: false, accountKeys: [], categoryId: id };
+}
+
 export interface Budget {
-  id: string; // OVERALL_BUDGET or a category id
+  id: string; // OVERALL_BUDGET, a category id, or makeBudgetId(accountKeys, categoryId)
   limitPaise: number;
 }
 
@@ -139,10 +171,33 @@ export function budgetLevel(spent: number, limit: number): 0 | AlertLevel {
   return 0;
 }
 
-export function budgetProgress(budgets: Budget[], summary: Summary): BudgetProgress[] {
+export function budgetProgress(
+  budgets: Budget[],
+  summary: Summary,
+  txns?: LedgerTxn[],
+  expandAccount?: (key: string) => string[],
+): BudgetProgress[] {
   const byCat = new Map(summary.byCategory.map((c) => [c.categoryId, c.paise]));
   return budgets.map((b) => {
-    const spent = b.id === OVERALL_BUDGET ? summary.spentPaise : byCat.get(b.id) ?? 0;
+    const parsed = parseBudgetId(b.id);
+    let spent = 0;
+    if (parsed.isOverall) {
+      spent = summary.spentPaise;
+    } else if (parsed.accountKeys.length === 0) {
+      spent = parsed.categoryId ? byCat.get(parsed.categoryId) ?? 0 : summary.spentPaise;
+    } else if (txns) {
+      const allowed = new Set<string>();
+      for (const k of parsed.accountKeys) {
+        if (expandAccount) for (const ek of expandAccount(k)) allowed.add(ek);
+        else allowed.add(k);
+      }
+      for (const t of txns) {
+        if (!isSpend(t)) continue;
+        if (!t.accountKey || !allowed.has(t.accountKey)) continue;
+        if (parsed.categoryId && t.categoryId !== parsed.categoryId) continue;
+        spent += t.amountPaise;
+      }
+    }
     return {
       id: b.id,
       limitPaise: b.limitPaise,

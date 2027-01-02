@@ -38,7 +38,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
     val body = parts.joinToString("") { it.displayMessageBody ?: it.messageBody ?: "" }
     val subId = subscriptionId(intent)
 
-    val uri = SmsStore.insertInbox(
+    val stored = SmsStore.insertInboxDetailed(
       context = context,
       address = address,
       body = body,
@@ -48,8 +48,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
       protocol = first.protocolIdentifier,
       replyPathPresent = first.isReplyPathPresent,
     )
+    val uri = stored.uri
     // If storing failed we still notify, so the text is at least seen once.
-    val row = uri?.let { SmsStore.byUri(context, it) }
+    val row = stored.row ?: uri?.let { SmsStore.byUri(context, it) }
     val messageId = uri?.let { runCatching { ContentUris.parseId(it) }.getOrNull() } ?: -1L
     val threadId = row?.threadId ?: -1L
     val date = row?.date ?: System.currentTimeMillis()

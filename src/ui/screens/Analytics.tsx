@@ -8,19 +8,22 @@ import {
   CASH_ACCOUNT_KEY,
   comparePeriods,
   computeCashFlow,
+  isSpend,
+  monthRange,
   previousBucketRange,
   topMerchants,
   type Granularity,
   type SpendBucket,
 } from '../../db/ledger';
 import { useLive } from '../../db/events';
-import { latestTxnAt, ledgerBetween, listAccounts } from '../../db/repo';
+import { latestTxnAt, ledgerBetween, listAccounts, spendTxns } from '../../db/repo';
 import { displayAccountIssuer } from '../AccountCard';
-import { categoryOf, CategoryIcon, Empty, Ionicons, ProgressBar, SectionTitle, useCardStyle } from '../components';
+import { categoryOf, CategoryIcon, Empty, Ionicons, ProgressBar, SectionTitle, TopBar, useCardStyle } from '../components';
 import type { AccountRowV2 } from '../data';
-import { formatPaise } from '../format';
+import { formatPaise, listTime } from '../format';
 import { NATIVE, PressableScale } from '../motion';
 import type { RootProps } from '../navTypes';
+import { TxnSheet } from '../TxnSheet';
 import { useTheme } from '../theme';
 import { alpha, readable } from '../themes';
 
@@ -130,24 +133,61 @@ function SpendBarChart({
   );
 }
 
+interface AnalyticsBodyProps {
+  asTab?: boolean;
+  initialAccountKey?: string;
+  initialGranularity?: Granularity;
+  initialMonthStart?: number;
+  initialShowPayments?: boolean;
+  onOpenCategory: (categoryId: string, monthStart: number) => void;
+}
+
 /**
- * Page 2 of Money: overall spend analytics across all accounts (bank, debit, credit card, cash).
- * Defaults to Day, shows the selected period's exact total cleanly, and supports horizontal swipe
- * between Day <-> Week <-> Month without accidentally opening a category row.
+ * Shared Analytics body:
+ * - Bottom tab next to Money: all accounts, defaults to Month.
+ * - Opened from a single account: only that account, defaults to Day.
+ * - Opened from Budgets "<Month> spent ₹X": opens that month with every payment listed.
  */
-export function AnalyticsScreen({ navigation }: RootProps<'Analytics'>) {
+function AnalyticsBody({
+  asTab = false,
+  initialAccountKey,
+  initialGranularity,
+  initialMonthStart,
+  initialShowPayments = false,
+  onOpenCategory,
+}: AnalyticsBodyProps) {
   const { colors, fonts, radii, reduceMotion } = useTheme();
   const cardStyle = useCardStyle();
-  const [granularity, setGranularity] = useState<Granularity>('day');
-  const [anchorNow, setAnchorNow] = useState<number>(() => Date.now());
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [selectedAccount, setSelectedAccount] = useState<string>('all');
+  const defaultGran: Granularity = initialGranularity ?? (initialAccountKey ? 'day' : 'month');
+  const [granularity, setGranularity] = useState<Granularity>(defaultGran);
+  const [anchorNow, setAnchorNow] = useState<number>(() => initialMonthStart ?? Date.now());
+  const [selectedKey, setSelectedKey] = useState<string | null>(() => (initialMonthStart != null ? monthRange(initialMonthStart).key : null));
+  const [selectedAccount, setSelectedAccount] = useState<string>(initialAccountKey ?? 'all');
   const [merchantCat, setMerchantCat] = useState<string | null>(null);
-  const pickedStart = useRef(false);
+  const [paymentsOpen, setPaymentsOpen] = useState<boolean>(initialShowPayments);
+  const [openTxnId, setOpenTxnId] = useState<string | null>(null);
+  const pickedStart = useRef(initialMonthStart != null);
   const granRef = useRef(granularity);
   granRef.current = granularity;
   const slideX = useRef(new Animated.Value(0)).current;
   const fade = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (initialAccountKey) setSelectedAccount(initialAccountKey);
+  }, [initialAccountKey]);
+  useEffect(() => {
+    if (initialGranularity) setGranularity(initialGranularity);
+  }, [initialGranularity]);
+  useEffect(() => {
+    if (initialMonthStart != null) {
+      setAnchorNow(initialMonthStart);
+      setSelectedKey(monthRange(initialMonthStart).key);
+      pickedStart.current = true;
+    }
+  }, [initialMonthStart]);
+  useEffect(() => {
+    if (initialShowPayments) setPaymentsOpen(true);
+  }, [initialShowPayments]);
 
   const switchGranularity = (next: Granularity, dir?: number) => {
     if (next === granRef.current) return;
@@ -255,6 +295,48 @@ export function AnalyticsScreen({ navigation }: RootProps<'Analytics'>) {
     [ledger, active, accountKeys, effectiveMerchantCat],
   );
 
+  // Spend breakdown by account / card / cash (respecting clubbed accounts & linked debit cards).
+  const byAccount = useMemo(() => {
+    if (!active || !ledger) return [];
+    const ownerOf = new Map<string, { id: string; label: string; name: string; last: string; isCard: boolean; isCash: boolean }>();
+    for (const o of accountOptions) {
+      if (!o.keys) continue;
+      const acctObj = (accounts ?? []).find((a) => a.key === o.id);
+      const name = o.id === CASH_ACCOUNT_KEY ? 'Cash' : acctObj ? displayAccountIssuer(acctObj) : o.label;
+      const last = acctObj?.last && acctObj.last !== '0000' ? acctObj.last : '';
+      for (const k of o.keys) {
+        ownerOf.set(k, { id: o.id, label: o.label, name, last, isCard: acctObj?.kind === 'credit_card', isCash: o.id === CASH_ACCOUNT_KEY });
+      }
+    }
+    const map = new Map<string, { id: string; label: string; name: string; last: string; isCard: boolean; isCash: boolean; paise: number; count: number }>();
+    for (const t of ledger) {
+      if (t.occurredAt < active.start || t.occurredAt >= active.end || !isSpend(t)) continue;
+      const meta = (t.accountKey && ownerOf.get(t.accountKey)) || {
+        id: t.accountKey ?? 'unassigned',
+        label: t.accountKey === CASH_ACCOUNT_KEY ? 'Cash' : t.accountKey ?? 'Unassigned',
+        name: t.accountKey === CASH_ACCOUNT_KEY ? 'Cash' : t.accountKey ?? 'Unassigned',
+        last: '',
+        isCard: false,
+        isCash: t.accountKey === CASH_ACCOUNT_KEY,
+      };
+      const cur = map.get(meta.id) ?? { ...meta, paise: 0, count: 0 };
+      cur.paise += t.amountPaise;
+      cur.count += 1;
+      map.set(meta.id, cur);
+    }
+    return [...map.values()].sort((a, b) => b.paise - a.paise || a.label.localeCompare(b.label));
+  }, [active, ledger, accountOptions, accounts]);
+
+  const accountKeysArr = useMemo(() => (accountKeys ? [...accountKeys] : null), [accountKeys]);
+  const { data: periodPayments } = useLive(
+    () =>
+      active && paymentsOpen
+        ? spendTxns(active.start, active.end, { accountKeys: accountKeysArr })
+        : Promise.resolve([]),
+    [active?.start, active?.end, paymentsOpen, accountKeysArr?.join(',')],
+    ['money', 'budgets'],
+  );
+
   const cmpText = (() => {
     if (!comparison) return null;
     if (comparison.previousPaise <= 0) {
@@ -276,6 +358,7 @@ export function AnalyticsScreen({ navigation }: RootProps<'Analytics'>) {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-analytics">
+      {asTab ? <TopBar title="Analytics" /> : null}
       <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
         <View style={[styles.segment, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, borderRadius: radii.button }]} accessibilityRole="tablist">
           {OPTIONS.map((opt) => {
@@ -409,7 +492,7 @@ export function AnalyticsScreen({ navigation }: RootProps<'Analytics'>) {
                       return (
                         <PressableScale
                           key={c.categoryId}
-                          onPress={() => navigation.navigate('Category', { categoryId: c.categoryId, monthStart: active.start })}
+                          onPress={() => onOpenCategory(c.categoryId, active.start)}
                           accessibilityRole="button"
                           accessibilityLabel={`${cat.name}: ${formatPaise(c.paise)}, ${Math.round(share * 100)} percent`}
                           testID={`analytics-category-${c.categoryId}`}
@@ -512,12 +595,144 @@ export function AnalyticsScreen({ navigation }: RootProps<'Analytics'>) {
                     </View>
                   </>
                 ) : null}
+                {selectedAccount === 'all' && byAccount.length > 0 ? (
+                  <>
+                    <SectionTitle>By account or card</SectionTitle>
+                    <View style={[styles.cats, cardStyle]} testID="analytics-by-account">
+                      {byAccount.map((item, i) => {
+                        const share = active.totalPaise > 0 ? item.paise / active.totalPaise : 0;
+                        const selectable = accountOptions.some((o) => o.id === item.id);
+                        return (
+                          <PressableScale
+                            key={item.id}
+                            disabled={!selectable}
+                            onPress={() => selectable && setSelectedAccount(item.id)}
+                            accessibilityRole={selectable ? 'button' : 'text'}
+                            accessibilityLabel={`${item.label}: ${formatPaise(item.paise)}, ${Math.round(share * 100)} percent`}
+                            testID={`analytics-by-account-${item.id}`}
+                            scaleTo={0.985}
+                            pressedStyle={{ backgroundColor: colors.surfaceAlt }}
+                            style={[
+                              styles.catRow,
+                              i < byAccount.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+                            ]}
+                          >
+                            <View style={[styles.acctBadge, { backgroundColor: colors.primarySoft }]}>
+                              <Ionicons
+                                name={item.isCash ? 'cash-outline' : item.isCard ? 'card-outline' : 'business-outline'}
+                                size={18}
+                                color={colors.onPrimarySoft}
+                              />
+                            </View>
+                            <View style={{ flex: 1, marginLeft: 12 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
+                                <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', marginRight: 6 }}>
+                                  <Text style={{ flexShrink: 1, color: colors.text, fontWeight: '600' }} numberOfLines={1}>
+                                    {item.name}
+                                  </Text>
+                                  {item.last ? (
+                                    <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: '600', marginLeft: 4, flexShrink: 0 }}>
+                                      ··{item.last}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                <Text style={{ color: colors.textMuted, fontSize: 12, marginRight: 8 }}>{Math.round(share * 100)}%</Text>
+                                <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(item.paise, { decimals: false })}</Text>
+                              </View>
+                              <ProgressBar ratio={share} color={colors.primary} height={6} />
+                            </View>
+                            {selectable ? <Ionicons name="chevron-forward" size={16} color={colors.textMuted} style={{ marginLeft: 6 }} /> : null}
+                          </PressableScale>
+                        );
+                      })}
+                    </View>
+                  </>
+                ) : null}
+
+                {active.count > 0 ? (
+                  <>
+                    <Pressable
+                      onPress={() => setPaymentsOpen((v) => !v)}
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: paymentsOpen }}
+                      testID="analytics-payments-toggle"
+                      style={[styles.paymentsToggle, cardStyle]}
+                    >
+                      <Ionicons name="list-outline" size={18} color={colors.primary} />
+                      <Text style={{ flex: 1, color: colors.text, fontWeight: '700', fontSize: 14, marginLeft: 8 }}>
+                        Payments in {active.label} ({active.count})
+                      </Text>
+                      <Text style={{ color: colors.textMuted, fontSize: 12, marginRight: 6 }}>
+                        {formatPaise(active.totalPaise, { decimals: false })}
+                      </Text>
+                      <Ionicons name={paymentsOpen ? 'chevron-up' : 'chevron-down'} size={16} color={colors.textMuted} />
+                    </Pressable>
+                    {paymentsOpen ? (
+                      <View style={[styles.cats, cardStyle, { marginTop: 6 }]} testID="analytics-payments-list">
+                        {(periodPayments ?? []).map((t, i) => {
+                          const cat = categoryOf(t.cat);
+                          return (
+                            <PressableScale
+                              key={t.id}
+                              onPress={() => setOpenTxnId(t.id)}
+                              scaleTo={0.985}
+                              pressedStyle={{ backgroundColor: colors.surfaceAlt }}
+                              style={[
+                                styles.merchantRow,
+                                i < (periodPayments?.length ?? 0) - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+                              ]}
+                            >
+                              <CategoryIcon id={t.cat} size={32} />
+                              <View style={{ flex: 1, marginLeft: 10, marginRight: 8 }}>
+                                <Text style={{ color: colors.text, fontWeight: '600', fontSize: 14 }} numberOfLines={1}>
+                                  {t.counterparty ?? t.note ?? cat.name}
+                                </Text>
+                                <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 1 }} numberOfLines={1}>
+                                  {cat.name} · {listTime(t.occurred_at)}
+                                </Text>
+                              </View>
+                              <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 14 }}>
+                                −{formatPaise(t.amount_paise)}
+                              </Text>
+                            </PressableScale>
+                          );
+                        })}
+                      </View>
+                    ) : null}
+                  </>
+                ) : null}
               </>
             ) : null}
           </Animated.View>
         </View>
       </ScrollView>
+      <TxnSheet txnId={openTxnId} onClose={() => setOpenTxnId(null)} />
     </View>
+  );
+}
+
+/** Bottom tab next to Money: always opens on All accounts, default granularity Month. */
+export function AnalyticsTabScreen({ navigation }: { navigation: { navigate: (name: 'Category', params: { categoryId: string; monthStart: number }) => void } }) {
+  return (
+    <AnalyticsBody
+      asTab
+      initialGranularity="month"
+      onOpenCategory={(categoryId, monthStart) => navigation.navigate('Category', { categoryId, monthStart })}
+    />
+  );
+}
+
+/** Stack route opened from a single account (default Day) or from Budgets (month + payments list). */
+export function AnalyticsScreen({ navigation, route }: RootProps<'Analytics'>) {
+  const p = route.params;
+  return (
+    <AnalyticsBody
+      initialAccountKey={p?.accountKey}
+      initialGranularity={p?.granularity ?? (p?.accountKey ? 'day' : 'month')}
+      initialMonthStart={p?.monthStart}
+      initialShowPayments={p?.showPayments}
+      onOpenCategory={(categoryId, monthStart) => navigation.navigate('Category', { categoryId, monthStart })}
+    />
   );
 }
 
@@ -539,5 +754,7 @@ const styles = StyleSheet.create({
   catRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, minHeight: 58 },
   catFilterWrap: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 12, marginBottom: 8, gap: 6 },
   miniChip: { paddingHorizontal: 10, paddingVertical: 5, borderWidth: 1 },
+  acctBadge: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  paymentsToggle: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginTop: 14, paddingHorizontal: 14, paddingVertical: 12, minHeight: 48 },
   merchantRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 11, minHeight: 48 },
 });

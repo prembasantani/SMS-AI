@@ -52,6 +52,8 @@ export interface SentRow {
   address: string;
   date: number;
   subId: number;
+  /** Exact native failure diagnostic when the SMS was sent but the phone store did not save or read it back. */
+  saveError?: string;
 }
 
 export interface SmsModule {

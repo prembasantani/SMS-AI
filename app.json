@@ -18,6 +18,7 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.READ_SMS",
+        "android.permission.WRITE_SMS",
         "android.permission.RECEIVE_SMS",
         "android.permission.SEND_SMS",
         "android.permission.RECEIVE_MMS",

@@ -20,6 +20,7 @@ import {
   formatPaise,
   monthRange,
   OVERALL_BUDGET,
+  parseBudgetId,
   reminderNotifyAt,
   summarize,
   type Budget,
@@ -1030,11 +1031,52 @@ export async function categoryTxns(categoryId: string, start: number, end: numbe
   return db().getAllAsync<TxnRow>(
     `${TXN_SELECT} WHERE v.cat = ? AND v.occurred_at >= ? AND v.occurred_at < ? AND v.excluded = 0
        AND v.duplicate_of IS NULL AND v.direction = 'debit' AND v.is_transfer = 0
+       AND v.cat NOT IN ('transfer', 'cash_withdrawal')
      ORDER BY v.occurred_at DESC`,
     categoryId,
     start,
     end,
   );
+}
+
+/**
+ * Every payment that contributes to Spend in [start, end), matching `isSpend()` identically so
+ * any period's displayed total strictly equals the sum of the payments listed under it.
+ */
+export async function spendTxns(
+  start: number,
+  end: number,
+  opts: { accountKeys?: string[] | null; categoryId?: string | null; merchantKey?: string | null; limit?: number } = {},
+): Promise<TxnRow[]> {
+  const where = [
+    'v.occurred_at >= ?',
+    'v.occurred_at < ?',
+    'v.excluded = 0',
+    'v.duplicate_of IS NULL',
+    "v.direction = 'debit'",
+    'v.is_transfer = 0',
+    "v.cat NOT IN ('transfer', 'cash_withdrawal')",
+  ];
+  const args: (string | number)[] = [start, end];
+  if (opts.accountKeys && opts.accountKeys.length > 0) {
+    where.push(`v.acct IN (${placeholders(opts.accountKeys.length)})`);
+    args.push(...opts.accountKeys);
+  }
+  if (opts.categoryId) {
+    where.push('v.cat = ?');
+    args.push(opts.categoryId);
+  }
+  const rows = await db().getAllAsync<TxnRow>(
+    `${TXN_SELECT} WHERE ${where.join(' AND ')} ORDER BY v.occurred_at DESC LIMIT ?`,
+    ...args,
+    opts.limit ?? 1000,
+  );
+  if (!opts.merchantKey) return rows;
+  return rows.filter((r) => {
+    const raw = (r.counterparty ?? '').trim();
+    const key = raw ? normalizeCounterparty(raw) : 'unknown';
+    return (key || 'unknown') === opts.merchantKey;
+  });
 }
 
 /**
@@ -1364,9 +1406,19 @@ export async function setBudget(id: string, limitPaise: number | null): Promise<
   void checkBudgetAlerts();
 }
 
-function categoryName(id: string): string {
-  if (id === OVERALL_BUDGET) return 'Monthly budget';
-  return CATEGORIES.find((c) => c.id === id)?.name ?? id;
+function budgetLabel(id: string, accounts: AccountRow[]): string {
+  const p = parseBudgetId(id);
+  if (p.isOverall) return 'Monthly budget';
+  const cat = p.categoryId ? CATEGORIES.find((c) => c.id === p.categoryId)?.name ?? p.categoryId : null;
+  if (p.accountKeys.length === 0) return cat ?? id;
+  const names = p.accountKeys.map((k) => {
+    if (k === CASH_ACCOUNT_KEY) return 'Cash';
+    const a = accounts.find((x) => x.key === k);
+    if (!a) return k;
+    const base = a.displayName || a.issuer_name;
+    return a.last && a.last !== '0000' ? `${base} ••${a.last}` : base;
+  });
+  return cat ? `${names.join(', ')} · ${cat}` : names.join(', ');
 }
 
 let checkingBudgets: Promise<void> | null = null;
@@ -1379,15 +1431,22 @@ export function checkBudgetAlerts(now = Date.now()): Promise<void> {
       const budgets = await listBudgets();
       if (budgets.length === 0) return;
       const range = monthRange(now);
-      const summary = summarize(await ledgerBetween(range.start, range.end));
+      const [ledger, accounts] = await Promise.all([ledgerBetween(range.start, range.end), listAccounts()]);
+      const summary = summarize(ledger);
+      const expand = (k: string) => {
+        if (k === CASH_ACCOUNT_KEY) return [CASH_ACCOUNT_KEY];
+        const a = accounts.find((x) => x.key === k);
+        if (!a) return [k];
+        return [...new Set([a.key, ...a.mergedKeys, ...a.linkedCards])];
+      };
       const sentRows = await db().getAllAsync<{ budget_id: string; level: number }>(
         'SELECT budget_id, level FROM budget_alerts WHERE month = ?',
         range.key,
       );
       const sent = new Set(sentRows.map((r) => `${r.budget_id}:${r.level}`));
-      const fire = alertsToFire(budgetProgress(budgets, summary), sent);
+      const fire = alertsToFire(budgetProgress(budgets, summary, ledger, expand), sent);
       for (const a of fire) {
-        const name = categoryName(a.budgetId);
+        const name = budgetLabel(a.budgetId, accounts);
         const title = a.level === 100 ? `${name}: limit reached` : `${name}: 80% used`;
         const body = `${formatPaise(a.spentPaise, { decimals: false })} of ${formatPaise(a.limitPaise, { decimals: false })} spent this month`;
         await native.scheduleNotification(`budget-${a.budgetId}-${range.key}-${a.level}`, now, title, body);

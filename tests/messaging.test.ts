@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { buildRecipients, searchRecipients, typedNumber } from '../src/db/contacts';
 import { __setDbForTests, migrate, type Db } from '../src/db/database';
 import * as repo from '../src/db/repo';
-import { importMessages, recordSent } from '../src/db/sync';
+import { importMessages, rebuildFromSms, recordSent } from '../src/db/sync';
 import { SQLiteDatabase } from './shims/expo-sqlite';
 
 async function freshDb(): Promise<void> {
@@ -63,5 +63,17 @@ describe('a sent message', () => {
     expect((await repo.listMessages('9109247110', 10)).map((m) => [m.body, m.box])).toEqual([['hi', 'sent']]);
     await importMessages([{ id: '88', address: '+919109247110', body: 'hi', date: date + 1000, box: 'sent' }], 'device');
     expect(await repo.listMessages('9109247110', 10)).toHaveLength(1);
+  });
+
+  it('keeps app-only local-* messages across Rebuild from SMS', async () => {
+    await freshDb();
+    const date = Date.now();
+    await recordSent({ id: 'local-42', threadId: '', address: '+919109247110', date, subId: 1 }, 'saved only here');
+    await importMessages([{ id: '90', address: '+919109247110', body: 'from phone', date: date + 500, box: 'inbox' }], 'device');
+    expect(await repo.listMessages('9109247110', 10)).toHaveLength(2);
+    await rebuildFromSms();
+    const after = await repo.listMessages('9109247110', 10);
+    expect(after.map((m) => m.body)).toEqual(['saved only here']);
+    expect(await repo.getThread('9109247110')).toBeTruthy();
   });
 });

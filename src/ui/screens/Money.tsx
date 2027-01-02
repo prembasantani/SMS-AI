@@ -254,7 +254,7 @@ export function MoneyScreen() {
         {unassigned ? <UnassignedRow count={unassigned} onPress={() => nav.navigate('NeedsReview')} /> : null}
 
         <PressableScale
-          onPress={() => nav.navigate('Analytics')}
+          onPress={() => nav.navigate('Tabs', { screen: 'Analytics' })}
           accessibilityRole="button"
           accessibilityLabel="Open Spend Analytics and Graphs"
           testID="open-analytics"

@@ -172,9 +172,19 @@ class PawketSmsModule : Module() {
     AsyncFunction("sendSms") { address: String, body: String, subId: Int ->
       if (!granted(Manifest.permission.SEND_SMS)) throw CodedException("E_PERMISSION", "SEND_SMS not granted", null)
       try {
-        val row = SmsSender.send(context, address, body, subId)?.let { SmsStore.byUri(context, it) }
-        return@AsyncFunction row?.let {
-          mapOf("id" to it.id.toString(), "threadId" to it.threadId.toString(), "address" to it.address, "date" to it.date.toDouble(), "subId" to it.subId)
+        val res = SmsSender.sendDetailed(context, address, body, subId)
+        val row = res.row
+        return@AsyncFunction if (row != null) {
+          mapOf("id" to row.id.toString(), "threadId" to row.threadId.toString(), "address" to row.address, "date" to row.date.toDouble(), "subId" to row.subId)
+        } else {
+          mapOf(
+            "id" to "",
+            "threadId" to "",
+            "address" to res.address,
+            "date" to System.currentTimeMillis().toDouble(),
+            "subId" to subId,
+            "saveError" to (res.diagnostic ?: "insert returned null with no exception"),
+          )
         }
       } catch (e: IllegalArgumentException) {
         throw CodedException("E_INVALID", e.message ?: "invalid message", e)

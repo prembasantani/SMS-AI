@@ -150,20 +150,35 @@ object SmsSender {
     return if (Regex("91[6-9]\\d{9}").matches(a)) "+$a" else a
   }
 
+  data class SendResult(
+    val uri: Uri?,
+    val row: SmsStore.Row?,
+    val address: String,
+    val diagnostic: String?,
+  )
+
   /**
    * Queues an SMS with both sent and delivery PendingIntents. While default app we store it
    * ourselves: OUTBOX now (STATUS_PENDING), then SENT/FAILED and DELIVERED from callbacks.
    */
-  fun send(context: Context, address: String, body: String, subId: Int): Uri? {
+  fun sendDetailed(context: Context, address: String, body: String, subId: Int): SendResult {
     val to = dialable(address)
     require(to.isNotEmpty()) { "address is empty" }
     require(body.isNotEmpty()) { "body is empty" }
     val app = context.applicationContext
-    val uri = if (SmsStore.isDefault(app)) SmsStore.insertOutbox(app, to, body, subId) else null
-    dispatch(app, to, body, subId, uri, nextAttempt())
+    val stored = if (SmsStore.isDefault(app)) {
+      SmsStore.insertOutboxDetailed(app, to, body, subId)
+    } else {
+      val defPkg = SmsStore.defaultSmsPackage(app) ?: "none"
+      SmsStore.StoreResult(null, null, "Not default SMS app (default=$defPkg, self=${app.packageName})")
+    }
+    dispatch(app, to, body, subId, stored.uri, nextAttempt())
     Bridge.emit(Bridge.EVENT_RECEIVED)
-    return uri
+    return SendResult(stored.uri, stored.row, to, stored.diagnostic)
   }
+
+  fun send(context: Context, address: String, body: String, subId: Int): Uri? =
+    sendDetailed(context, address, body, subId).uri
 
   /**
    * Safely retries a FAILED system SMS row by reusing the same row (no duplicates, no ledger changes).

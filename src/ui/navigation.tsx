@@ -9,7 +9,7 @@ import { upcomingReminderCount } from '../db/repo';
 import { Ionicons, type IconName } from './components';
 import { useSpringValue } from './motion';
 import type { RootStackParamList, TabParamList } from './navTypes';
-import { AnalyticsScreen } from './screens/Analytics';
+import { AnalyticsScreen, AnalyticsTabScreen } from './screens/Analytics';
 import { BlockedScreen } from './screens/Blocked';
 import { FolderScreen } from './screens/Folder';
 import { BudgetsScreen } from './screens/Budgets';
@@ -30,6 +30,7 @@ const Tab = createBottomTabNavigator<TabParamList>();
 const TAB_ICONS: Record<keyof TabParamList, [IconName, IconName]> = {
   Messages: ['chatbubbles', 'chatbubbles-outline'],
   Money: ['wallet', 'wallet-outline'],
+  Analytics: ['bar-chart', 'bar-chart-outline'],
   Reminders: ['notifications', 'notifications-outline'],
   Budgets: ['pie-chart', 'pie-chart-outline'],
 };
@@ -42,7 +43,7 @@ function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
   const n = state.routes.length;
   const tabW = width / Math.max(1, n);
   const x = useSpringValue(state.index * tabW, { reduce: reduceMotion || width === 0, damping: 18, stiffness: 220 });
-  const pillW = 64;
+  const pillW = Math.min(58, Math.max(40, tabW - 12));
   return (
     <View
       style={[styles.bar, { backgroundColor: colors.tabBar, borderTopColor: colors.border, paddingBottom: insets.bottom }]}
@@ -92,7 +93,7 @@ function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
                 </View>
               ) : null}
             </View>
-            <Text style={[focused ? fonts.heading : null, styles.label, { color: focused ? colors.onTabBar : colors.textMuted, letterSpacing: 0 }]} numberOfLines={1}>
+            <Text style={[focused ? fonts.heading : null, styles.label, { color: focused ? colors.onTabBar : colors.textMuted, letterSpacing: 0 }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
               {name}
             </Text>
           </Pressable>
@@ -113,6 +114,7 @@ function Tabs() {
     >
       <Tab.Screen name="Messages" component={MessagesScreen} options={{ tabBarButtonTestID: 'tabbar-messages', tabBarAccessibilityLabel: 'Messages' }} />
       <Tab.Screen name="Money" component={MoneyScreen} options={{ tabBarButtonTestID: 'tabbar-money', tabBarAccessibilityLabel: 'Money' }} />
+      <Tab.Screen name="Analytics" component={AnalyticsTabScreen} options={{ tabBarButtonTestID: 'tabbar-analytics', tabBarAccessibilityLabel: 'Analytics' }} />
       <Tab.Screen
         name="Reminders"
         component={RemindersScreen}
@@ -162,7 +164,7 @@ const styles = StyleSheet.create({
   bar: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth },
   pill: { position: 'absolute', top: 8, height: 32 },
   tab: { flex: 1, alignItems: 'center', paddingTop: 8, paddingBottom: 8, minHeight: 64 },
-  iconWrap: { height: 32, width: 64, alignItems: 'center', justifyContent: 'center' },
-  badge: { position: 'absolute', top: 0, right: 10, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
-  label: { fontSize: 12, marginTop: 2 },
+  iconWrap: { height: 32, width: 58, alignItems: 'center', justifyContent: 'center' },
+  badge: { position: 'absolute', top: 0, right: 6, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
+  label: { fontSize: 11, marginTop: 2 },
 });

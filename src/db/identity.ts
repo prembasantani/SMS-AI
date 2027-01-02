@@ -87,5 +87,110 @@ export async function resolveAccountsTx(d: Db): Promise<void> {
         await d.runAsync('UPDATE stated_balances SET account_key = ? WHERE source = ? AND raw_account_key = ?', key, src, s.raw_account_key);
       }
     }
+
+    await markCrossAccountTransfersTx(d, src);
+  }
+}
+
+const DAY_MS = 86_400_000;
+const CARD_PAY_HINT_RE = /\b(?:cred|cheq|billdesk|razorpay|bbps|cc|card|bill|payment|pymt|pmt|neft|imps)\b/i;
+const FLEX_CATS = new Set(['transfer', 'bills', 'people', 'other', 'unassigned', '']);
+
+interface XferRow {
+  id: string;
+  account_key: string;
+  kind: string;
+  issuer_id: string;
+  issuer_name: string;
+  direction: 'debit' | 'credit';
+  amount_paise: number;
+  reference: string | null;
+  occurred_at: number;
+  is_transfer: number;
+  counterparty: string | null;
+  category_id: string;
+  body: string | null;
+}
+
+/**
+ * Links cross-account movements between the user's own accounts (e.g. a bank debit paying a credit
+ * card bill, or a self-transfer sharing the same reference) so they still move balances and card
+ * outstanding without being counted as monthly Spend. Idempotent and never overwrites user edits.
+ */
+async function markCrossAccountTransfersTx(d: Db, src: Src): Promise<void> {
+  const rows = await d.getAllAsync<XferRow>(
+    `SELECT t.id, t.account_key, a.kind, a.issuer_id, a.issuer_name, t.direction, t.amount_paise,
+            t.reference, t.occurred_at, t.is_transfer, t.counterparty, t.category_id, m.body
+     FROM txns t
+     JOIN accounts a ON a.key = t.account_key
+     LEFT JOIN messages m ON m.id = t.message_id
+     WHERE t.source = ? AND t.duplicate_of IS NULL AND t.account_key IS NOT NULL
+     ORDER BY t.occurred_at ASC`,
+    src,
+  );
+  if (rows.length < 2) return;
+
+  const toMark = new Set<string>();
+  const pairedDebits = new Set<string>();
+
+  // 1. Exact reference match across two different own accounts (opposite direction, same amount).
+  const byRef = new Map<string, XferRow[]>();
+  for (const r of rows) {
+    if (!r.reference) continue;
+    const k = `${r.reference}|${r.amount_paise}`;
+    const list = byRef.get(k);
+    if (list) list.push(r);
+    else byRef.set(k, [r]);
+  }
+  for (const group of byRef.values()) {
+    if (group.length < 2) continue;
+    const debits = group.filter((r) => r.direction === 'debit');
+    const credits = group.filter((r) => r.direction === 'credit');
+    for (const cr of credits) {
+      const db = debits.find((x) => x.account_key !== cr.account_key && Math.abs(x.occurred_at - cr.occurred_at) <= 7 * DAY_MS);
+      if (!db) continue;
+      if (db.is_transfer === 0) toMark.add(db.id);
+      if (cr.is_transfer === 0) toMark.add(cr.id);
+      pairedDebits.add(db.id);
+    }
+  }
+
+  // 2. Credit card payment received paired with an unmatched bank/debit/wallet debit of the same amount.
+  const cardPayments = rows.filter((r) => r.kind === 'credit_card' && r.direction === 'credit' && r.is_transfer === 1);
+  const debitsByAmt = new Map<number, XferRow[]>();
+  for (const r of rows) {
+    if (r.direction !== 'debit' || r.kind === 'credit_card' || r.is_transfer === 1 || pairedDebits.has(r.id)) continue;
+    const list = debitsByAmt.get(r.amount_paise);
+    if (list) list.push(r);
+    else debitsByAmt.set(r.amount_paise, [r]);
+  }
+  for (const cp of cardPayments) {
+    const pool = (debitsByAmt.get(cp.amount_paise) ?? []).filter(
+      (x) => !pairedDebits.has(x.id) && x.account_key !== cp.account_key && x.occurred_at >= cp.occurred_at - 3 * DAY_MS && x.occurred_at <= cp.occurred_at + DAY_MS,
+    );
+    if (pool.length === 0) continue;
+    const issuerTokens = [cp.issuer_id, ...cp.issuer_name.toLowerCase().split(/\s+/)].filter((w) => w.length >= 3 && w !== 'bank' && w !== 'card');
+    const matchesIssuerOrBill = (x: XferRow): boolean => {
+      const hay = `${x.counterparty ?? ''} ${x.body ?? ''}`.toLowerCase();
+      if (CARD_PAY_HINT_RE.test(hay)) return true;
+      return issuerTokens.some((tok) => hay.includes(tok));
+    };
+    const hinted = pool.filter(matchesIssuerOrBill);
+    if (hinted.length === 1) {
+      toMark.add(hinted[0].id);
+      pairedDebits.add(hinted[0].id);
+      continue;
+    }
+    const tight = pool.filter(
+      (x) => FLEX_CATS.has(x.category_id) && x.occurred_at >= cp.occurred_at - DAY_MS && x.occurred_at <= cp.occurred_at + 6 * 3_600_000,
+    );
+    if (tight.length === 1) {
+      toMark.add(tight[0].id);
+      pairedDebits.add(tight[0].id);
+    }
+  }
+
+  for (const id of toMark) {
+    await d.runAsync('UPDATE txns SET is_transfer = 1 WHERE id = ?', id);
   }
 }

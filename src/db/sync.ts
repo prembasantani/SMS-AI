@@ -702,10 +702,15 @@ export function removeDemoData(): Promise<void> {
 export async function rebuildFromSms(): Promise<void> {
   await exclusive('rebuild', async () => {
     await write(async (d) => {
-      for (const table of ['messages', 'txns', 'accounts', 'reminders', 'threads', 'stated_balances']) {
+      await d.runAsync(`DELETE FROM messages WHERE source = 'device' AND COALESCE(device_id, '') NOT LIKE 'local-%'`);
+      for (const table of ['txns', 'accounts', 'reminders', 'threads', 'stated_balances']) {
         await d.runAsync(`DELETE FROM ${table} WHERE source = 'device'`);
       }
       await d.runAsync(`DELETE FROM settings WHERE key IN (?, ?, ?)`, K_FULL_DONE, K_CURSOR, K_NEWEST);
+      const localThreads = await d.getAllAsync<{ thread_key: string }>(
+        `SELECT DISTINCT thread_key FROM messages WHERE source = 'device' AND device_id LIKE 'local-%'`,
+      );
+      if (localThreads.length > 0) await refreshThreadsTx(localThreads.map((r) => r.thread_key));
     });
   });
   await syncNow();
