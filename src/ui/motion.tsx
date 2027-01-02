@@ -54,7 +54,9 @@ export const PressableScale = memo(function PressableScale({ style, pressedStyle
  */
 export function EnterView({ index = 0, enabled = true, children, style, from = 14, testID }: { index?: number; enabled?: boolean; children: React.ReactNode; style?: StyleProp<ViewStyle>; from?: number; testID?: string }) {
   const { motion, reduceMotion } = useTheme();
-  const animate = enabled && !reduceMotion;
+  // Decided once, on mount. Dropping the animated style on a later render would freeze a half-faded row
+  // on Android, because the native view keeps the last opacity it was given.
+  const animate = useRef(enabled && !reduceMotion).current;
   const v = useRef(new Animated.Value(animate ? 0 : 1)).current;
   useEffect(() => {
     if (!animate) return;
