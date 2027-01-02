@@ -605,6 +605,9 @@ function followMerge(key: string, merges: Map<string, string>): string {
 async function loadMergeMap(): Promise<Map<string, string>> {
   const rows = await db().getAllAsync<{ source_key: string; target_key: string }>('SELECT source_key, target_key FROM account_merges');
   const merges = new Map(rows.map((r) => [r.source_key, r.target_key]));
+  // Self-merge rows mean "user separated this account": never auto-club it as source OR target later.
+  const separated = new Set<string>();
+  for (const r of rows) if (r.source_key === r.target_key) separated.add(r.source_key);
 
   const accounts = await db().getAllAsync<AccountDbRow>(`${ACCOUNT_SELECT} WHERE a.resolved_key = a.key`);
   const count = new Map(accounts.map((a) => [a.key, a.txn_count]));
@@ -614,7 +617,7 @@ async function loadMergeMap(): Promise<Map<string, string>> {
   }
   const groups = new Map<string, AccountDbRow[]>();
   for (const a of accounts) {
-    if (keyKind(a.key) !== 'bank' || a.last.length < 3 || merges.has(a.key)) continue;
+    if (keyKind(a.key) !== 'bank' || a.last.length < 3 || merges.has(a.key) || separated.has(a.key)) continue;
     const id = `${a.source}|${a.last.slice(-3)}`;
     groups.set(id, [...(groups.get(id) ?? []), a]);
   }

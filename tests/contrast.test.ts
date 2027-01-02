@@ -55,22 +55,27 @@ describe('theme contrast invariants', () => {
   });
 });
 
-describe('cat theme: light text on green', () => {
+describe('cat theme: light cream default with green accent', () => {
   const lum = (hex: string) => {
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  const ratio = (a: string, b: string) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
 
-  it('is the default and never puts black text anywhere', () => {
+  it('defaults to Cat with cream light background, warm dark mode, no forced dark, and green default accent', () => {
+    const cat = getTheme('cat');
     expect(DEFAULT_THEME).toBe('cat');
-    for (const accent of getTheme('cat').accents) {
-      const c = buildColors(getTheme('cat'), 'dark', accent);
-      for (const [fg, bg] of [[c.text, c.bg], [c.textMuted, c.surface], [c.onHeader, c.header], [c.onTabBar, c.tabBar], [c.primary, c.surface], [c.onPrimary, c.primary], [c.onAccent, c.accent], [c.danger, c.surface], [c.success, c.surface], [c.onBubbleOut, c.bubbleOut]] as const) {
-        expect(ratio(fg, bg), `${accent} ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
-      }
-      for (const fg of [c.text, c.onHeader, c.onTabBar, c.onAccent, c.onBubbleOut]) expect(lum(fg)).toBeGreaterThan(0.6);
-    }
+    expect(cat.alwaysDark).toBeFalsy();
+    expect(cat.accents[0]).toBe('#0B7A5C');
+
+    const light = buildColors(cat, 'light', cat.accents[0]);
+    const dark = buildColors(cat, 'dark', cat.accents[0]);
+    expect(light.bg).toBe('#FBF3E8');
+    expect(lum(light.bg)).toBeGreaterThan(0.8);
+    expect(dark.bg).toBe('#18120F');
+    expect(lum(dark.bg)).toBeLessThan(0.05);
+    expect(light.onAccent).toBe('#FFFFFF');
+    expect(dark.onAccent).toBe('#FFFFFF');
+    expect(light.onPrimary).toBe('#FFFFFF');
   });
 });
 

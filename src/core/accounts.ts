@@ -24,7 +24,7 @@ const KEYWORD_MENTION_RE =
 // bare masked number: XX1234, **1234, 4315XXXXXXXX1234, X1234 (needs at least 2 mask chars when bare)
 const MASKED_RE = /(?<![A-Za-z0-9])(\d{0,6}[Xx*#•]{2,}[Xx*#•\s]*\d{3,6})(?![\d,]*\d|\.\d)/g;
 // single-mask short form: "Sent from x1074"
-const FROM_MASK_RE = /\b(?:from|to|in)\s+[Xx*](\d{3,6})\b/g;
+const FROM_MASK_RE = /\b(?:from|to|in)\s+[Xx*#•](\d{3,6})\b/g;
 const ENDING_RE = /\bending(?:\s+(?:with|in))?\s*[:\-]?\s*(\d{3,6})\b/gi;
 
 const OWN_BEFORE_RE = /\b(?:your|ur|yr|my|own)\b[^.;]{0,26}$/i;

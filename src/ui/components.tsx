@@ -190,7 +190,7 @@ export function Button(props: {
   const v = props.variant ?? 'filled';
   const bg =
     v === 'filled' ? colors.accent : v === 'danger' ? colors.danger : v === 'success' ? colors.success : v === 'tonal' ? colors.primarySoft : 'transparent';
-  const fg = v === 'filled' ? colors.onAccent : v === 'danger' ? colors.onDanger : v === 'success' ? colors.onSuccess : colors.primary;
+  const fg = v === 'filled' ? colors.onAccent : v === 'danger' ? colors.onDanger : v === 'success' ? colors.onSuccess : v === 'tonal' ? colors.onPrimarySoft : colors.primary;
   const off = !!(props.disabled || props.busy);
   return (
     <PressableScale

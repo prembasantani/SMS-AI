@@ -5,7 +5,7 @@ import type {
 import { collapse, findAmounts, stripFooter, toPaise } from './text';
 import { type Issuer, type KnownSender, type SenderInfo, issuerFromSender, issuersInText, knownSender, parseSender } from './senders';
 import { extractOtp } from './otp';
-import { resolveAccount, findMentions, hintFromRef, lastDigits, makeDebitCardRef, makeRef, signatureIssuer } from './accounts';
+import { resolveAccount, findMentions, hintFromRef, lastDigits, makeDebitCardRef, makeRef, signatureBankIssuer, signatureIssuer } from './accounts';
 import {
   ATM_RE, CARD_BILL_PAID_RE, CARD_PAYMENT_RE, OWN_TRANSFER_RE, REFUND_WORD_RE, TOTAL_LIMIT_BEFORE_RE, cleanCounterparty, extractCounterparty,
   isPending, parseTxnCore,
@@ -273,7 +273,7 @@ function buildTxn(ctx: Ctx, promo: number): MoneyResult | null {
   if (!t) return null;
 
   const hasMask = findMentions(core, t.direction, issuer).some((m) => m.score >= 0);
-  const sigIssuer = senderUnknown ? signatureIssuer(core) : null;
+  const sigIssuer = senderUnknown ? signatureIssuer(core) ?? signatureBankIssuer(core) : null;
   if (senderUnknown && !(hasMask && (issuersInText(core).length > 0 || sigIssuer || /\b(?:a\/c|acct|account|card)\b/i.test(core)))) return null;
   if (promo >= 2 && !t.reference && t.balancePaise === null) return null;
 
@@ -398,7 +398,7 @@ export function analyze(sms: RawSms, overrides?: CategoryOverrides, opts: Analyz
   const known = issuer ? null : knownSender(sender);
   const body = collapse(sms.body ?? '');
   // "A/C. 1150/XXXXX735": the leading number is a scheme or branch code, the masked one is the account
-  const core = stripFooter(body).replace(/\b(a\/c\.?|acct\.?|account)\s*\d{2,6}\/(?=[Xx*]+\d{3,6})/gi, '$1 ');
+  const core = stripFooter(body).replace(/\b(a\/c\.?|acct\.?|account)\s*\d{2,6}\/(?=[Xx*#•]+\d{3,6})/gi, '$1 ');
   const senderUnknown = !sender.isPhone && !sender.isShortCode && !issuer && !known;
   const ctx: Ctx = { sms, sender, issuer, known, senderUnknown, body, core, overrides };
 

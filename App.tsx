@@ -45,7 +45,7 @@ interface Boot {
 }
 
 function asMode(v: string | null): ThemePref {
-  return v === 'light' || v === 'dark' || v === 'system' ? v : 'system';
+  return v === 'light' || v === 'dark' || v === 'system' ? v : 'light';
 }
 
 async function boot(): Promise<Boot> {

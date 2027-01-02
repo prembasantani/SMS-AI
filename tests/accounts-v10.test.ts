@@ -70,4 +70,75 @@ describe('accounts sharing the last 3 digits are one account', () => {
     expect(all.filter((a) => hasAccountActivity(a, all, bal))).toHaveLength(0);
     expect(filterPickerAccounts(all)).toHaveLength(0);
   });
+
+  it('keeps an unclubbed account separate even after it receives more transactions later', async () => {
+    await freshDb();
+    await importMessages(SAMPLES, 'device');
+    const icici = (await repo.listAccounts()).find((a) => a.issuer_id === 'icici')!;
+    await repo.unmergeAccount(icici.mergedKeys[0]);
+    // Give the separated SBI account 3 more transactions so it overtakes ICICI (4 vs 2)
+    await importMessages(
+      [
+        sms('VM-SBIUPI', 'Dear SBI User, your A/c X8417-credited by Rs.10 on 14Jul26 transfer from A Ref No 900000000001 -SBI'),
+        sms('VM-SBIUPI', 'Dear SBI User, your A/c X8417-credited by Rs.10 on 15Jul26 transfer from B Ref No 900000000002 -SBI'),
+        sms('VM-SBIUPI', 'Dear SBI User, your A/c X8417-credited by Rs.10 on 16Jul26 transfer from C Ref No 900000000003 -SBI'),
+      ],
+      'device',
+    );
+    const s = await summary();
+    expect(s).toContain('icici 417 x2');
+    expect(s).toContain('sbi 8417 x4');
+  });
+
+  it('works generically on synthetic banks and numbers (no hardcoding), keeps different 4-digit same-bank accounts separate, and ignores payee VPA/bank', async () => {
+    await freshDb();
+    await importMessages(
+      [
+        // Synthetic bank A (2 txns) + synthetic bank B (1 txn) sharing last 3 digits 819 -> club under bank A
+        sms('VM-KAVYAB', 'Your a/c no. XX819 is debited for Rs.40.00 on 02/01/2027 and credited to vpa 9999999999@axisbank (UPI Ref no 711111111111) -Kavya Bank'),
+        sms('VM-KAVYAB', 'Amount of Rs. 90.00 is credited to your A/C. 4420/XXXXX819 Info:UPI/CR/711111111112/USER/UPI -Kavya Bank'),
+        sms('VM-ZENITH', 'Rs. 120.00 Sent from x6819 on 03-Jan-2027 Info: UPI/DR/711111111113/SHOP -Zenith Bank'),
+        // Same bank (Kavya Bank), different 4-digit suffix 9824 vs 1824 -> MUST stay separate!
+        sms('VM-KAVYAB', 'Your a/c no. XX9824 is debited for Rs.50.00 on 04/01/2027 (UPI Ref no 711111111114) -Kavya Bank'),
+        sms('VM-KAVYAB', 'Your a/c no. XX1824 is debited for Rs.60.00 on 04/01/2027 (UPI Ref no 711111111115) -Kavya Bank'),
+      ],
+      'device',
+    );
+    const accts = await repo.listAccounts();
+    expect(accts.some((a) => a.issuer_id === 'axis')).toBe(false); // payee VPA never becomes user's account
+    const kavya4 = accts.filter((a) => a.issuer_id === 'kavya' && a.last.length === 4).map((a) => a.last).sort();
+    expect(kavya4).toEqual(['1824', '9824']);
+    const clubbed = accts.find((a) => a.issuer_id === 'kavya' && a.last === '819');
+    expect(clubbed).toBeTruthy();
+    expect(clubbed!.txn_count).toBe(3); // 2 Kavya + 1 Zenith
+  });
+
+  it('counts same UPI reference reported by two senders once regardless of arrival order', async () => {
+    await freshDb();
+    await importMessages(
+      [
+        sms('VM-TBSBNK', 'Amount of Rs. 500.00 is credited to your A/C. 1150/XXXXX735 Info:UPI/CR/658058686434/PREM/NSPB/501042979925/UPI Clr Bal Rs. 665.33 -TBSB Bank'),
+        sms('VM-SBIUPI', 'Dear SBI User, your A/c X1735-credited by Rs.500 on 08Mar26 transfer from PREM Ref No 658058686434 -SBI'),
+      ],
+      'device',
+    );
+    expect((await repo.listAccounts()).reduce((s, a) => s + a.txn_count, 0)).toBe(1);
+  });
+
+  it('auto-links a debit card to its bank (including via a clubbed issuer) and hides it from the picker', async () => {
+    await freshDb();
+    await importMessages(
+      [
+        sms('VM-KOTAKB', 'Your Kotak Bank a/c XX6574 is debited for Rs.100.00 on 02/01/2027 (UPI Ref 800000000001).'),
+        sms('VM-KOTAKB', 'Rs.250.00 spent using Kotak Bank Debit Card XX7868 at CAFE on 02/01/2027.'),
+      ],
+      'device',
+    );
+    const all = await repo.listAccounts();
+    const dc = all.find((a) => a.isDebitCard && a.last === '7868')!;
+    expect(dc.linkedTo).toBe('kotak:bank:6574');
+    const pickerKeys = filterPickerAccounts(all).map((a) => a.key);
+    expect(pickerKeys).toContain('kotak:bank:6574');
+    expect(pickerKeys).not.toContain(dc.key);
+  });
 });
