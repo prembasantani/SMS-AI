@@ -166,12 +166,9 @@ object SmsSender {
     require(to.isNotEmpty()) { "address is empty" }
     require(body.isNotEmpty()) { "body is empty" }
     val app = context.applicationContext
-    val stored = if (SmsStore.isDefault(app)) {
-      SmsStore.insertOutboxDetailed(app, to, body, subId)
-    } else {
-      val defPkg = SmsStore.defaultSmsPackage(app) ?: "none"
-      SmsStore.StoreResult(null, null, "Not default SMS app (default=$defPkg, self=${app.packageName})")
-    }
+    // Always attempt the insert and let Android's SmsProvider accept or reject it;
+    // Telephony.Sms.getDefaultSmsPackage() can return null on Samsung even when ROLE_SMS is held.
+    val stored = SmsStore.insertOutboxDetailed(app, to, body, subId)
     dispatch(app, to, body, subId, stored.uri, nextAttempt())
     Bridge.emit(Bridge.EVENT_RECEIVED)
     return SendResult(stored.uri, stored.row, to, stored.diagnostic)
@@ -186,7 +183,7 @@ object SmsSender {
    */
   fun retry(context: Context, messageId: Long): Boolean {
     val app = context.applicationContext
-    if (!SmsStore.isDefault(app)) throw IllegalStateException("Pawket must be the default SMS app to retry")
+    if (!SmsStore.isDefault(app)) throw IllegalStateException("Pawket must be the default SMS app to retry (${SmsStore.defaultStatus(app)})")
     if (messageId <= 0L) return false
     if (!inFlightRetries.add(messageId)) return false
     try {

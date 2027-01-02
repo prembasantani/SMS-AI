@@ -1,9 +1,11 @@
 package com.prem.pawket.sms
 
+import android.app.role.RoleManager
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.Telephony
 import android.util.Log
 
@@ -36,6 +38,27 @@ object SmsStore {
     val diagnostic: String?,
   )
 
+  /** Pure decision logic for default SMS status (unit-testable without Robolectric). */
+  internal fun decideIsDefault(
+    sdkInt: Int,
+    roleHeld: Boolean?,
+    defaultPackage: String?,
+    packageName: String,
+  ): Boolean {
+    if (sdkInt >= Build.VERSION_CODES.Q && roleHeld == true) return true
+    return defaultPackage == packageName
+  }
+
+  fun isSmsRoleHeld(context: Context): Boolean? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      try {
+        context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS)
+      } catch (e: Exception) {
+        Log.w(TAG, "isRoleHeld(ROLE_SMS) failed", e)
+        null
+      }
+    } else null
+
   fun defaultSmsPackage(context: Context): String? =
     try {
       Telephony.Sms.getDefaultSmsPackage(context)
@@ -43,8 +66,29 @@ object SmsStore {
       "error:${e.javaClass.simpleName}:${e.message}"
     }
 
+  /** Human-readable status showing both RoleManager.isRoleHeld(ROLE_SMS) and Telephony default package. */
+  fun defaultStatus(context: Context): String {
+    val role = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      try {
+        val rm = context.getSystemService(RoleManager::class.java)
+        if (rm == null) "null" else rm.isRoleHeld(RoleManager.ROLE_SMS).toString()
+      } catch (e: Exception) {
+        "error:${e.javaClass.simpleName}:${e.message}"
+      }
+    } else {
+      "n/a(sdk=${Build.VERSION.SDK_INT})"
+    }
+    val defPkg = defaultSmsPackage(context) ?: "none"
+    return "roleHeld=$role default=$defPkg self=${context.packageName} sdk=${Build.VERSION.SDK_INT}"
+  }
+
   fun isDefault(context: Context): Boolean =
-    Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
+    decideIsDefault(
+      sdkInt = Build.VERSION.SDK_INT,
+      roleHeld = isSmsRoleHeld(context),
+      defaultPackage = try { Telephony.Sms.getDefaultSmsPackage(context) } catch (_: Exception) { null },
+      packageName = context.packageName,
+    )
 
   private fun formatAttemptError(label: String, e: Exception): String =
     "$label failed (${e.javaClass.simpleName}: ${e.message ?: "no message"})"
@@ -104,8 +148,7 @@ object SmsStore {
     protocol: Int?,
     replyPathPresent: Boolean?,
   ): StoreResult {
-    val defPkg = defaultSmsPackage(context)
-    val notes = mutableListOf("default=${defPkg ?: "none"} self=${context.packageName}")
+    val notes = mutableListOf(defaultStatus(context))
     val values = ContentValues().apply {
       put(Telephony.Sms.ADDRESS, address)
       put(Telephony.Sms.BODY, body)
@@ -155,8 +198,7 @@ object SmsStore {
   ): Uri? = insertInboxDetailed(context, address, body, dateSent, subId, serviceCenter, protocol, replyPathPresent).uri
 
   fun insertOutboxDetailed(context: Context, address: String, body: String, subId: Int): StoreResult {
-    val defPkg = defaultSmsPackage(context)
-    val notes = mutableListOf("default=${defPkg ?: "none"} self=${context.packageName} subId=$subId")
+    val notes = mutableListOf("${defaultStatus(context)} subId=$subId")
     val now = System.currentTimeMillis()
     val full = ContentValues().apply {
       put(Telephony.Sms.ADDRESS, address)
