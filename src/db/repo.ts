@@ -748,6 +748,9 @@ export type AuditKind =
   | 'balance_set'
   | 'balance_update'
   | 'balance_clear'
+  | 'outstanding_set'
+  | 'outstanding_update'
+  | 'outstanding_clear'
   | 'txn_category'
   | 'txn_account'
   | 'txn_excluded'
@@ -1546,7 +1549,8 @@ export interface AccountBalance {
   stale: boolean;
   availableLimitPaise?: number | null;
   outstandingPaise?: number | null;
-  excessCreditPaise?: number;
+  liabilityKind?: 'user' | 'limit' | 'statement_due' | 'unknown' | null;
+  userOutstandingAt?: number | null;
   spentThisMonthPaise: number;
   /** true when derived purely from local transactions (no bank/user anchor) */
   derivedFromTxns?: boolean;
@@ -1569,8 +1573,14 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
   const stated = await db().getAllAsync<{ account_key: string; kind: 'balance' | 'limit'; paise: number; at: number }>(
     'SELECT account_key, kind, paise, at FROM stated_balances WHERE account_key IS NOT NULL',
   );
-  const users = await db().getAllAsync<{ key: string; user_balance_paise: number | null; user_balance_at: number | null }>(
-    'SELECT key, user_balance_paise, user_balance_at FROM account_state WHERE user_balance_paise IS NOT NULL',
+  const users = await db().getAllAsync<{
+    key: string;
+    user_balance_paise: number | null;
+    user_balance_at: number | null;
+    user_outstanding_paise: number | null;
+    user_outstanding_at: number | null;
+  }>(
+    'SELECT key, user_balance_paise, user_balance_at, user_outstanding_paise, user_outstanding_at FROM account_state WHERE user_balance_paise IS NOT NULL OR user_outstanding_paise IS NOT NULL',
   );
   const resolved = new Map(
     (await db().getAllAsync<{ key: string; resolved_key: string | null }>('SELECT key, resolved_key FROM accounts')).map((r) => [r.key, r.resolved_key]),
@@ -1588,7 +1598,16 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
   }
   const statedBy = new Map<string, typeof stated>();
   for (const s of stated) statedBy.set(s.account_key, [...(statedBy.get(s.account_key) ?? []), s]);
-  const userBy = new Map(users.map((u) => [u.key, { paise: u.user_balance_paise!, at: u.user_balance_at ?? 0 }]));
+  const userBy = new Map(
+    users
+      .filter((u) => u.user_balance_paise != null)
+      .map((u) => [u.key, { paise: u.user_balance_paise!, at: u.user_balance_at ?? 0 }]),
+  );
+  const userOutBy = new Map(
+    users
+      .filter((u) => u.user_outstanding_paise != null)
+      .map((u) => [u.key, { paise: u.user_outstanding_paise!, at: u.user_outstanding_at ?? 0 }]),
+  );
   const dueBy = new Map<string, { paise: number; at: number | null }>();
   for (const r of dues) {
     const k = resolved.get(r.account_key) ?? r.account_key;
@@ -1616,17 +1635,21 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
     // When multiple accounts are clubbed, pick the newest user balance entry across the group.
     const userCandidates = linkedCard ? [] : group.map((k) => userBy.get(k)).filter((u): u is { paise: number; at: number } => u != null);
     const bestUser = userCandidates.length ? userCandidates.reduce((best, u) => (u.at > best.at ? u : best)) : null;
+    const due = isCard
+      ? group.map((k) => dueBy.get(followMerge(k, merges)) ?? dueBy.get(k)).find((d) => d != null)
+      : undefined;
+    const outCandidates = isCard && !linkedCard ? group.map((k) => userOutBy.get(k)).filter((u): u is { paise: number; at: number } => u != null) : [];
+    const bestOut = outCandidates.length ? outCandidates.reduce((best, u) => (u.at > best.at ? u : best)) : null;
     const r = computeBalance({
       isCard,
       txns,
       stated: linkedCard ? [] : group.flatMap((k) => statedBy.get(k) ?? []),
       user: bestUser,
+      userOutstanding: bestOut,
+      statementDuePaise: due?.paise ?? null,
       totalLimitPaise: a.total_limit_paise,
       month,
     });
-    const due = isCard
-      ? group.map((k) => dueBy.get(followMerge(k, merges)) ?? dueBy.get(k)).find((d) => d != null)
-      : undefined;
     const out: AccountBalance = {
       accountKey: a.key,
       balancePaise: linkedCard ? null : r.balancePaise,
@@ -1642,7 +1665,8 @@ export async function accountBalances(now = Date.now()): Promise<AccountBalance[
     if (isCard) {
       out.availableLimitPaise = r.availableLimitPaise;
       out.outstandingPaise = r.outstandingPaise;
-      out.excessCreditPaise = r.excessCreditPaise;
+      out.liabilityKind = r.liabilityKind;
+      out.userOutstandingAt = bestOut?.at ?? null;
       out.statementDuePaise = due?.paise ?? null;
       out.statementDueAt = due?.at ?? null;
     }
@@ -1701,6 +1725,60 @@ export async function clearUserBalance(accountKey: string): Promise<void> {
         accountKey,
         label: 'Balance cleared by you',
         beforePaise: prevRow.user_balance_paise,
+        afterPaise: null,
+      });
+    }
+  });
+  emit('money', 'activity');
+}
+
+/** Direct "Set outstanding owed" override for credit cards (independent of total limit). Appends an audit_log entry. */
+export async function setUserOutstanding(accountKey: string, outstandingPaise: number, at = Date.now()): Promise<void> {
+  if (!Number.isInteger(outstandingPaise) || outstandingPaise < 0) {
+    throw new Error('Outstanding owed must be zero or a positive whole number of paise');
+  }
+  const acc = await requireAccount(accountKey);
+  if (acc.kind !== 'credit_card') throw new Error('Only credit cards have a direct outstanding override');
+  const prevRow = await db().getFirstAsync<{ user_outstanding_paise: number | null }>(
+    'SELECT user_outstanding_paise FROM account_state WHERE key = ?',
+    accountKey,
+  );
+  const curBal = (await accountBalances(at)).find((b) => b.accountKey === accountKey);
+  const beforePaise = prevRow?.user_outstanding_paise ?? curBal?.outstandingPaise ?? null;
+  const hadPrev = beforePaise != null;
+  await write(async (d) => {
+    await d.runAsync(
+      `INSERT INTO account_state (key, user_outstanding_paise, user_outstanding_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET user_outstanding_paise = excluded.user_outstanding_paise, user_outstanding_at = excluded.user_outstanding_at`,
+      accountKey,
+      outstandingPaise,
+      at,
+    );
+    await appendAuditTx(d, {
+      kind: hadPrev ? 'outstanding_update' : 'outstanding_set',
+      accountKey,
+      label: hadPrev ? 'Outstanding updated by you' : 'Outstanding set by you',
+      beforePaise,
+      afterPaise: outstandingPaise,
+      createdAt: at,
+    });
+  });
+  emit('money', 'activity');
+}
+
+export async function clearUserOutstanding(accountKey: string): Promise<void> {
+  const prevRow = await db().getFirstAsync<{ user_outstanding_paise: number | null }>(
+    'SELECT user_outstanding_paise FROM account_state WHERE key = ?',
+    accountKey,
+  );
+  await write(async (d) => {
+    await d.runAsync('UPDATE account_state SET user_outstanding_paise = NULL, user_outstanding_at = NULL WHERE key = ?', accountKey);
+    if (prevRow?.user_outstanding_paise != null) {
+      await appendAuditTx(d, {
+        kind: 'outstanding_clear',
+        accountKey,
+        label: 'Outstanding cleared by you',
+        beforePaise: prevRow.user_outstanding_paise,
         afterPaise: null,
       });
     }

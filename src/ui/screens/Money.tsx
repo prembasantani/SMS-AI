@@ -103,7 +103,7 @@ export function MoneyScreen() {
           linkedTo: a.linkedTo && bankKeys.has(a.linkedTo) ? a.linkedTo : null,
           balancePaise: b?.balancePaise ?? null,
           outstandingPaise: b?.outstandingPaise ?? null,
-          excessCreditPaise: b?.excessCreditPaise ?? 0,
+          liabilityKind: b?.liabilityKind ?? null,
           estimated: !!b?.estimated,
           derivedFromTxns: !!b?.derivedFromTxns || b?.source === 'txns',
         };
@@ -123,15 +123,22 @@ export function MoneyScreen() {
         </Text>
       );
     }
-    if (kind === 'credit_card' && sectionTotals.cardOwedPaise != null) {
+    if (kind === 'credit_card') {
       const owed = sectionTotals.cardOwedPaise;
-      const excess = sectionTotals.cardExcessPaise;
+      const partial = sectionTotals.cardUnknownCount > 0;
+      const text = owed == null
+        ? 'Unknown'
+        : owed > 0
+          ? `−${formatPaise(owed, { decimals: false })}${partial ? ' · partial' : ''}`
+          : partial
+            ? 'Partial'
+            : formatPaise(0, { decimals: false });
       return (
         <Text
-          style={[fonts.heading, { color: owed > 0 ? colors.danger : excess > 0 ? colors.success : colors.text, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]}
+          style={[fonts.heading, { color: owed != null && owed > 0 ? colors.danger : colors.textMuted, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]}
           testID="section-total-credit_card"
         >
-          {owed > 0 ? `−${formatPaise(owed, { decimals: false })}` : excess > 0 ? `+${formatPaise(excess, { decimals: false })}` : formatPaise(0, { decimals: false })}
+          {text}
         </Text>
       );
     }
@@ -190,8 +197,11 @@ export function MoneyScreen() {
                 ]}
                 testID="money-liabilities"
               >
-                {portfolio.totalLiabilitiesPaise > 0 ? '−' : ''}
-                {formatPaise(portfolio.totalLiabilitiesPaise, { decimals: false })}
+                {portfolio.totalLiabilitiesPaise > 0
+                  ? `−${formatPaise(portfolio.totalLiabilitiesPaise, { decimals: false })}`
+                  : portfolio.liabilitiesPartial
+                    ? 'Unknown'
+                    : formatPaise(0, { decimals: false })}
               </Text>
             </View>
           </View>
@@ -205,13 +215,17 @@ export function MoneyScreen() {
               {formatPaise(portfolio.netWorthPaise, { decimals: false })}
             </Text>
           </View>
-          {portfolio.estimatedAccountCount > 0 || portfolio.accountsWithoutBalance > 0 ? (
+          {portfolio.liabilitiesPartial || portfolio.hasStatementDueFallback || portfolio.estimatedAccountCount > 0 || portfolio.accountsWithoutBalance > 0 ? (
             <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }} testID="money-balance-note">
               {[
+                portfolio.liabilitiesPartial
+                  ? `Liabilities partial · ${portfolio.unknownLiabilityCount} ${portfolio.unknownLiabilityCount === 1 ? 'card/loan' : 'cards/loans'} unknown`
+                  : null,
+                portfolio.hasStatementDueFallback ? 'Includes statement due where total outstanding is unknown' : null,
                 portfolio.estimatedAccountCount > 0
                   ? `${portfolio.estimatedAccountCount} ${portfolio.estimatedAccountCount === 1 ? 'account estimated' : 'accounts estimated'} from transactions`
                   : null,
-                portfolio.accountsWithoutBalance > 0
+                portfolio.accountsWithoutBalance > 0 && !portfolio.liabilitiesPartial
                   ? `${portfolio.accountsWithoutBalance} ${portfolio.accountsWithoutBalance === 1 ? 'account has' : 'accounts have'} no balance yet`
                   : null,
               ]

@@ -96,13 +96,14 @@ describe('v5 B1 & B2: generic data-driven balances and section totals', () => {
     const hdfc = balsA.find((b) => b.accountKey === 'hdfc:bank:1111')!;
     const axis = balsA.find((b) => b.accountKey === 'axis:credit_card:2222')!;
     expect(hdfc).toMatchObject({ balancePaise: 1500_00, source: 'txns', estimated: true, derivedFromTxns: true });
-    expect(axis).toMatchObject({ availableLimitPaise: null, outstandingPaise: 1200_00, source: 'txns', estimated: true, derivedFromTxns: true });
+    // v8: unanchored credit cards with no limit/statement-due/user-override report unknown outstanding rather than inventing debt from -netTxns
+    expect(axis).toMatchObject({ availableLimitPaise: null, outstandingPaise: null, liabilityKind: 'unknown' });
 
-    const inputsA = balsA.map((b) => ({ kind: b.kind, linkedTo: b.linkedTo, balancePaise: b.balancePaise, outstandingPaise: b.outstandingPaise, excessCreditPaise: b.excessCreditPaise, derivedFromTxns: b.derivedFromTxns }));
+    const inputsA = balsA.map((b) => ({ kind: b.kind, linkedTo: b.linkedTo, balancePaise: b.balancePaise, outstandingPaise: b.outstandingPaise, liabilityKind: b.liabilityKind, derivedFromTxns: b.derivedFromTxns }));
     const portA = computePortfolioSummary(inputsA);
     const secA = computeSectionTotals(inputsA);
-    expect(portA).toMatchObject({ totalAssetsPaise: 1500_00, totalLiabilitiesPaise: 1200_00, netWorthPaise: 300_00, accountsWithoutBalance: 0, estimatedAccountCount: 2 });
-    expect(secA).toEqual({ bankPaise: 1500_00, cardOwedPaise: 1200_00, cardExcessPaise: 0, cardNetOwedPaise: 1200_00, loanOwedPaise: null, walletPaise: null });
+    expect(portA).toMatchObject({ totalAssetsPaise: 1500_00, totalLiabilitiesPaise: 0, liabilitiesPartial: true, unknownLiabilityCount: 1, netWorthPaise: 1500_00, estimatedAccountCount: 1 });
+    expect(secA).toEqual({ bankPaise: 1500_00, cardOwedPaise: null, cardUnknownCount: 1, cardHasStatementDueFallback: false, loanOwedPaise: null, walletPaise: null });
 
     // Independent dataset B in a fresh DB yields totally different amounts
     await freshDb();
@@ -114,15 +115,16 @@ describe('v5 B1 & B2: generic data-driven balances and section totals', () => {
     const balsB = await repo.accountBalances(t + 5000);
     const icici = balsB.find((b) => b.accountKey === 'icici:bank:9876')!;
     expect(icici).toMatchObject({ balancePaise: 9000_00, source: 'bank', derivedFromTxns: false });
-    const inputsB = balsB.map((b) => ({ kind: b.kind, linkedTo: b.linkedTo, balancePaise: b.balancePaise, outstandingPaise: b.outstandingPaise, excessCreditPaise: b.excessCreditPaise, derivedFromTxns: b.derivedFromTxns }));
+    const inputsB = balsB.map((b) => ({ kind: b.kind, linkedTo: b.linkedTo, balancePaise: b.balancePaise, outstandingPaise: b.outstandingPaise, liabilityKind: b.liabilityKind, derivedFromTxns: b.derivedFromTxns }));
     const portB = computePortfolioSummary(inputsB);
     expect(portB.totalAssetsPaise).toBe(9000_00);
-    expect(portB.totalLiabilitiesPaise).toBe(350_00);
-    expect(portB.netWorthPaise).toBe(8650_00);
-    expect(portB.estimatedAccountCount).toBe(0); // both accounts have bank-stated anchors!
+    expect(portB.totalLiabilitiesPaise).toBe(0);
+    expect(portB.liabilitiesPartial).toBe(true);
+    expect(portB.netWorthPaise).toBe(9000_00);
+    expect(portB.estimatedAccountCount).toBe(0);
   });
 
-  it('never turns available credit limit into an asset and keeps card excess green +', () => {
+  it('never turns available credit limit into an asset and clamps available > total to 0 owed (no excess credit)', () => {
     const month = { start: Date.UTC(2027, 0, 1), end: Date.UTC(2027, 1, 1) };
     const card = computeBalance({
       isCard: true,
@@ -141,20 +143,22 @@ describe('v5 B1 & B2: generic data-driven balances and section totals', () => {
       month,
     });
     const items = [
-      { kind: 'credit_card' as const, balancePaise: card.balancePaise, outstandingPaise: card.outstandingPaise, excessCreditPaise: card.excessCreditPaise },
-      { kind: 'credit_card' as const, balancePaise: overpaid.balancePaise, outstandingPaise: overpaid.outstandingPaise, excessCreditPaise: overpaid.excessCreditPaise },
+      { kind: 'credit_card' as const, balancePaise: card.balancePaise, outstandingPaise: card.outstandingPaise, liabilityKind: card.liabilityKind },
+      { kind: 'credit_card' as const, balancePaise: overpaid.balancePaise, outstandingPaise: overpaid.outstandingPaise, liabilityKind: overpaid.liabilityKind },
       { kind: 'loan' as const, balancePaise: 25_000_00 },
     ];
     expect(computePortfolioSummary(items)).toMatchObject({
-      totalAssetsPaise: 0, // credit card limits and excess credit are never assets
-      totalLiabilitiesPaise: 45_000_00, // 20k card owed + 25k loan owed (excess never nets debt)
+      totalAssetsPaise: 0, // credit card limits are never assets
+      totalLiabilitiesPaise: 45_000_00, // 20k card owed + 25k loan owed
       netWorthPaise: -45_000_00,
+      liabilitiesPartial: false,
+      unknownLiabilityCount: 0,
     });
     expect(computeSectionTotals(items)).toEqual({
       bankPaise: null,
       cardOwedPaise: 20_000_00,
-      cardExcessPaise: 5_000_00,
-      cardNetOwedPaise: 20_000_00,
+      cardUnknownCount: 0,
+      cardHasStatementDueFallback: false,
       loanOwedPaise: 25_000_00,
       walletPaise: null,
     });

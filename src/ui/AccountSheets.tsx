@@ -5,7 +5,7 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { parseRupees } from '../db/ledger';
 import { accountName, displayAccountIssuer } from './AccountCard';
 import { Button, SectionTitle, Sheet, SheetRow } from './components';
-import { clearUserBalance, linkCard, mergeAccounts, renameAccount, setUserBalance, unmergeAccount, type AccountBalance, type AccountRowV2 } from './data';
+import { clearUserBalance, clearUserOutstanding, linkCard, mergeAccounts, renameAccount, setUserBalance, setUserOutstanding, unmergeAccount, type AccountBalance, type AccountRowV2 } from './data';
 import { confirm, errorText, info, toast } from './dialogs';
 import { formatPaise } from './format';
 import { useTheme } from './theme';
@@ -73,6 +73,72 @@ export function BalanceSheet({ account, balance, onClose }: { account: AccountRo
             onPress={async () => {
               await clearUserBalance(account.key);
               toast('Balance cleared');
+              onClose();
+            }}
+          />
+        ) : null}
+      </View>
+    </Sheet>
+  );
+}
+
+export function OutstandingSheet({ account, balance, onClose }: { account: AccountRowV2 | null; balance?: AccountBalance; onClose: () => void }) {
+  const { colors, fonts, radii } = useTheme();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (account) {
+      setText(balance?.liabilityKind === 'user' && balance.outstandingPaise != null ? String(balance.outstandingPaise / 100) : '');
+    }
+  }, [account, balance]);
+  const paise = parseRupees(text);
+
+  const save = async () => {
+    if (!account || paise == null) return;
+    setBusy(true);
+    try {
+      if (await setUserOutstanding(account.key, paise)) {
+        toast(`Outstanding set to ${formatPaise(paise)}`);
+        onClose();
+      } else info('Not available yet', 'Setting outstanding needs the updated data layer.');
+    } catch (e) {
+      info('Could not save', errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet visible={!!account} onClose={onClose} title="Set outstanding owed" testID="outstanding-sheet">
+      <View style={{ paddingHorizontal: 20, paddingBottom: 12 }}>
+        <Text style={{ color: colors.textMuted, lineHeight: 20 }}>
+          {account ? accountName(account) : ''}: enter the total amount you currently owe on this card (0 if paid in full). No total limit is needed. Card spends and payments after this entry move it automatically.
+        </Text>
+        <View style={[styles.field, { borderColor: paise == null && text ? colors.danger : colors.primary, borderRadius: Math.min(radii.button, 14), backgroundColor: colors.surfaceAlt }]}>
+          <Text style={[fonts.display, { color: colors.textMuted, fontSize: 26 }]}>₹</Text>
+          <TextInput
+            value={text}
+            onChangeText={(t) => setText(t.replace(/[^\d.,]/g, ''))}
+            keyboardType="decimal-pad"
+            placeholder="0"
+            placeholderTextColor={colors.textMuted}
+            autoFocus
+            style={[fonts.display, styles.input, { color: colors.text }]}
+            accessibilityLabel="Outstanding owed in rupees"
+            testID="outstanding-input"
+            onSubmitEditing={() => void save()}
+          />
+        </View>
+        <Button title="Save outstanding" icon="checkmark" onPress={() => void save()} disabled={paise == null} busy={busy} style={{ marginTop: 16 }} testID="outstanding-save" />
+        {balance?.liabilityKind === 'user' && account ? (
+          <Button
+            title="Clear my outstanding"
+            variant="text"
+            style={{ marginTop: 4 }}
+            testID="outstanding-clear"
+            onPress={async () => {
+              await clearUserOutstanding(account.key);
+              toast('Outstanding cleared');
               onClose();
             }}
           />

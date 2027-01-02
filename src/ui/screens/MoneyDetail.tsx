@@ -2,7 +2,15 @@ import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
-import { CASH_ACCOUNT_KEY, computeMonthBalances, computeMonthNet, isIncome, isSpend, monthRange } from '../../db/ledger';
+import {
+  buildAccountTimeline,
+  CASH_ACCOUNT_KEY,
+  computeMonthBalances,
+  computeMonthNet,
+  isIncome,
+  isSpend,
+  monthRange,
+} from '../../db/ledger';
 import {
   accountAllTxns,
   categoryTxns,
@@ -15,7 +23,7 @@ import {
   type AuditRow,
 } from '../../db/repo';
 import { AccountCard, debitCardTitle, displayAccountIssuer } from '../AccountCard';
-import { BalanceSheet, ClubAccountsSheet, RenameAccountSheet } from '../AccountSheets';
+import { BalanceSheet, ClubAccountsSheet, OutstandingSheet, RenameAccountSheet } from '../AccountSheets';
 import { Button, categoryOf, CategoryIcon, Empty, IconButton, Ionicons, Notice, SectionTitle, useCardStyle } from '../components';
 import { accountBalances, isAutoMatched, unassigned, type AccountRowV2, type TxnRowV2 } from '../data';
 import { formatPaise, monthLabel, stamp } from '../format';
@@ -92,6 +100,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   const [txnId, setTxnId] = useState<string | null>(null);
   const isCash = accountKey === CASH_ACCOUNT_KEY;
   const [setting, setSetting] = useState(false);
+  const [settingOut, setSettingOut] = useState(false);
   const [clubOpen, setClubOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const gate = useEntranceGate(`${accountKey}:${offset}`);
@@ -100,10 +109,12 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   const { data: allAccounts } = useLive(() => (isCash ? Promise.resolve([] as AccountRowV2[]) : (listAccounts() as Promise<AccountRowV2[]>)), [isCash], ['money']);
   const { data: account } = useLive(() => (isCash ? Promise.resolve(null) : (getAccount(accountKey) as Promise<AccountRowV2 | null>)), [accountKey], ['money']);
   const { data: rows } = useLive(() => statementBetween(accountKey, range.start, range.end, 500), [accountKey, range.start, range.end], ['money']);
+  const { data: allAudits } = useLive(() => listAuditForAccount(accountKey, 500), [accountKey], ['activity', 'money']);
   const { data: allTxns } = useLive(() => (isCash ? Promise.resolve([]) : accountAllTxns(accountKey)), [accountKey, isCash], ['money']);
   const { data: balances } = useLive(() => accountBalances(), [], ['money', 'settings']);
   const effectiveKey = account?.key ?? accountKey;
   const balance = balances?.get(effectiveKey) ?? balances?.get(accountKey);
+  const isCard = account?.kind === 'credit_card';
 
   // Jump to the latest month with activity when the current month is empty for this account.
   const pickedStart = useRef(false);
@@ -148,9 +159,16 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
     );
   }, [isCash, account, balance?.balancePaise, balance?.anchorAt, balance?.stale, allTxns, range.start, range.end]);
 
+  const monthAudits = useMemo(
+    () => (allAudits ?? []).filter((a) => a.created_at >= range.start && a.created_at < range.end),
+    [allAudits, range.start, range.end],
+  );
+  const timeline = useMemo(() => buildAccountTimeline(rows ?? [], monthAudits), [rows, monthAudits]);
+
   const totalCount = rows?.length ?? 0;
-  const visibleRows = showAll ? (rows ?? []) : (rows ?? []).slice(0, 10);
-  const hasMore = totalCount > 10;
+  const timelineCount = timeline.length;
+  const visibleTimeline = showAll ? timeline : timeline.slice(0, 10);
+  const hasMore = timelineCount > 10;
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -173,34 +191,78 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-statement">
       <FlatList
-        data={visibleRows}
-        keyExtractor={(t) => t.id}
-        renderItem={({ item, index }) => <TxnItem t={item} onPress={setTxnId} enter={gate(index)} index={index} />}
+        data={visibleTimeline}
+        keyExtractor={(it) => it.key}
+        renderItem={({ item, index }) =>
+          item.kind === 'txn' ? (
+            <TxnItem t={item.txn} onPress={setTxnId} enter={gate(index)} index={index} />
+          ) : (
+            <AuditTimelineItem
+              row={item.audit}
+              onPress={() => navigation.navigate('Activity', { accountKey: isCash ? CASH_ACCOUNT_KEY : accountKey })}
+            />
+          )
+        }
         ListHeaderComponent={
           <View style={{ paddingTop: 10, paddingBottom: 6 }}>
             {account ? (
               <>
                 <AccountCard a={{ ...account, txn_count: 0 }} balance={balance} onSetBalance={() => setSetting(true)} onManageClub={() => setClubOpen(true)} />
-                <View style={styles.acctActions}>
-                  <Button
-                    title={account.kind === 'credit_card' ? 'Set limit' : balance?.source === 'bank' || balance?.source === 'user' ? 'Update balance' : 'Set balance'}
-                    variant="tonal"
-                    icon="create-outline"
-                    compact
-                    onPress={() => setSetting(true)}
-                    style={{ flex: 1 }}
-                    testID="statement-set-balance"
-                  />
-                  <Button
-                    title="Rename account"
-                    variant="outline"
-                    icon="pencil-outline"
-                    compact
-                    onPress={() => setRenameOpen(true)}
-                    style={{ flex: 1 }}
-                    testID="statement-rename-account"
-                  />
-                </View>
+                {isCard ? (
+                  <View style={styles.acctActions}>
+                    <Button
+                      title={balance?.liabilityKind === 'user' ? 'Update outstanding' : 'Set outstanding'}
+                      variant="tonal"
+                      icon="create-outline"
+                      compact
+                      onPress={() => setSettingOut(true)}
+                      style={{ flex: 1 }}
+                      testID="statement-set-outstanding"
+                    />
+                    <Button
+                      title={balance?.availableLimitPaise != null ? 'Update limit' : 'Set limit'}
+                      variant="outline"
+                      icon="card-outline"
+                      compact
+                      onPress={() => setSetting(true)}
+                      style={{ flex: 1 }}
+                      testID="statement-set-balance"
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.acctActions}>
+                    <Button
+                      title={balance?.source === 'bank' || balance?.source === 'user' ? 'Update balance' : 'Set balance'}
+                      variant="tonal"
+                      icon="create-outline"
+                      compact
+                      onPress={() => setSetting(true)}
+                      style={{ flex: 1 }}
+                      testID="statement-set-balance"
+                    />
+                    <Button
+                      title="Rename account"
+                      variant="outline"
+                      icon="pencil-outline"
+                      compact
+                      onPress={() => setRenameOpen(true)}
+                      style={{ flex: 1 }}
+                      testID="statement-rename-account"
+                    />
+                  </View>
+                )}
+                {isCard ? (
+                  <View style={{ marginHorizontal: 12, marginBottom: 8 }}>
+                    <Button
+                      title="Rename account"
+                      variant="outline"
+                      icon="pencil-outline"
+                      compact
+                      onPress={() => setRenameOpen(true)}
+                      testID="statement-rename-account"
+                    />
+                  </View>
+                ) : null}
                 <Pressable
                   onPress={() => navigation.navigate('Activity', { accountKey })}
                   accessibilityRole="button"
@@ -316,15 +378,17 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
                     >
                       {monthNet.reconciled
                         ? 'Opening + Received − Spent = Closing'
-                        : `Adjustment / other movement: ${formatPaise(monthNet.adjustmentPaise ?? 0, { sign: (monthNet.adjustmentPaise ?? 0) > 0 })} (transfers, ATM or balance edits)`}
+                        : `Adjustment / other movement: ${formatPaise(monthNet.adjustmentPaise ?? 0, { sign: (monthNet.adjustmentPaise ?? 0) > 0 })} (see adjustments below — never counted as income/spend)`}
                     </Text>
                   ) : null}
                 </>
               ) : null}
             </View>
-            {totalCount > 0 ? (
+            {timelineCount > 0 ? (
               <SectionTitle style={{ marginTop: 14, marginBottom: 6 }}>
-                {showAll ? `All transactions (${totalCount})` : `Latest ${Math.min(10, totalCount)} of ${totalCount}`}
+                {showAll
+                  ? `All activity (${totalCount} ${totalCount === 1 ? 'txn' : 'txns'}${monthAudits.length ? ` · ${monthAudits.length} ${monthAudits.length === 1 ? 'edit' : 'edits'}` : ''})`
+                  : `Latest ${Math.min(10, timelineCount)} of ${timelineCount}${monthAudits.length ? ` (${totalCount} txns · ${monthAudits.length} edits)` : ''}`}
               </SectionTitle>
             ) : null}
           </View>
@@ -333,7 +397,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
           hasMore ? (
             <View style={{ padding: 14, paddingBottom: 28 }}>
               <Button
-                title={showAll ? 'Show top 10 only' : `View all ${totalCount} transactions`}
+                title={showAll ? 'Show top 10 only' : `View all ${timelineCount} entries (${totalCount} transactions)`}
                 variant={showAll ? 'outline' : 'tonal'}
                 icon={showAll ? 'chevron-up-outline' : 'list-outline'}
                 onPress={() => setShowAll((v) => !v)}
@@ -362,6 +426,7 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
       />
       <TxnSheet txnId={txnId} onClose={() => setTxnId(null)} />
       <BalanceSheet account={setting && account ? account : null} balance={balance} onClose={() => setSetting(false)} />
+      <OutstandingSheet account={settingOut && account ? account : null} balance={balance} onClose={() => setSettingOut(false)} />
       <RenameAccountSheet account={renameOpen && account ? account : null} onClose={() => setRenameOpen(false)} />
       <ClubAccountsSheet account={clubOpen && account ? account : null} allAccounts={allAccounts ?? []} onClose={() => setClubOpen(false)} />
     </View>
@@ -427,18 +492,99 @@ function auditSummary(row: AuditRow): string {
     return `${before} → ${after}`;
   }
   if (row.before_text != null || row.after_text != null) {
-    return `${row.before_text ?? 'None'} → ${row.after_text ?? 'None'}`;
+    const fmt = (s: string | null) => {
+      if (!s) return 'None';
+      if (row.kind === 'txn_category') return categoryOf(s).name;
+      return s;
+    };
+    return `${fmt(row.before_text)} → ${fmt(row.after_text)}`;
   }
   return '';
 }
 
-function auditIcon(kind: AuditRow['kind']): 'wallet-outline' | 'pricetag-outline' | 'swap-horizontal-outline' | 'eye-off-outline' | 'cash-outline' {
+function auditDelta(row: AuditRow): number | null {
+  if ((row.kind.startsWith('balance_') || row.kind.startsWith('outstanding_')) && row.before_paise != null && row.after_paise != null) {
+    return row.after_paise - row.before_paise;
+  }
+  return null;
+}
+
+function auditTag(kind: AuditRow['kind']): string {
+  if (kind.startsWith('balance_') || kind.startsWith('outstanding_')) return 'ADJUSTMENT';
+  return 'EDIT';
+}
+
+function auditIcon(kind: AuditRow['kind']): 'wallet-outline' | 'card-outline' | 'pricetag-outline' | 'swap-horizontal-outline' | 'eye-off-outline' | 'cash-outline' {
   if (kind.startsWith('balance')) return 'wallet-outline';
+  if (kind.startsWith('outstanding')) return 'card-outline';
   if (kind === 'txn_category') return 'pricetag-outline';
   if (kind === 'txn_account') return 'swap-horizontal-outline';
   if (kind === 'txn_excluded') return 'eye-off-outline';
   return 'cash-outline';
 }
+
+/** Distinct non-transaction row for local edits & balance corrections inside the combined statement timeline. */
+const AuditTimelineItem = memo(function AuditTimelineItem({ row, onPress }: { row: AuditRow; onPress: () => void }) {
+  const { colors } = useTheme();
+  const summary = auditSummary(row);
+  const delta = auditDelta(row);
+  const tag = auditTag(row.kind);
+  const isBalance = row.kind.startsWith('balance_') || row.kind.startsWith('outstanding_');
+  const title = row.kind === 'balance_set'
+    ? 'Balance correction · set by you'
+    : row.kind === 'balance_update'
+      ? 'Balance correction · updated by you'
+      : row.kind === 'balance_clear'
+        ? 'Balance correction · cleared by you'
+        : row.label;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${tag}: ${title}. ${summary}. ${stamp(row.created_at)}. Not counted as spending or income.`}
+      testID={`timeline-audit-${row.id}`}
+      style={({ pressed }) => [
+        styles.row,
+        styles.auditRow,
+        {
+          backgroundColor: pressed ? colors.border : colors.surfaceAlt,
+          borderBottomColor: colors.border,
+          borderLeftColor: colors.primary,
+        },
+      ]}
+    >
+      <View style={[styles.auditIconWrap, { backgroundColor: colors.surface }]}>
+        <Ionicons name={auditIcon(row.kind)} size={17} color={colors.primary} />
+      </View>
+      <View style={{ flex: 1, marginLeft: 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <View style={[styles.auditTag, { backgroundColor: colors.primarySoft }]}>
+            <Text style={{ color: colors.onPrimarySoft, fontSize: 9, fontWeight: '800', letterSpacing: 0.5 }}>{tag}</Text>
+          </View>
+          <Text style={{ color: colors.textMuted, fontSize: 11 }}>{stamp(row.created_at)}</Text>
+        </View>
+        <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600', marginTop: 2 }} numberOfLines={2}>
+          {title}
+        </Text>
+        {summary ? (
+          <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 1 }} numberOfLines={1}>
+            {summary}
+          </Text>
+        ) : null}
+      </View>
+      {delta != null && delta !== 0 ? (
+        <View style={{ alignItems: 'flex-end', marginLeft: 8 }}>
+          <Text style={{ color: isBalance ? colors.text : colors.textMuted, fontWeight: '700', fontSize: 13 }}>
+            {formatPaise(delta, { sign: delta > 0 })}
+          </Text>
+          <Text style={{ color: colors.textMuted, fontSize: 10 }}>not income</Text>
+        </View>
+      ) : (
+        <Ionicons name="chevron-forward" size={16} color={colors.textMuted} style={{ marginLeft: 6 }} />
+      )}
+    </Pressable>
+  );
+});
 
 /** Per-account append-only local activity & edit history (never affects balances, budgets or analytics). */
 export function ActivityScreen({ route, navigation }: RootProps<'Activity'>) {
@@ -488,6 +634,8 @@ const styles = StyleSheet.create({
   monthCard: { marginHorizontal: 12, marginTop: 6, paddingHorizontal: 16, paddingVertical: 12 },
   acctActions: { flexDirection: 'row', gap: 10, marginHorizontal: 12, marginBottom: 8 },
   activityLink: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
+  auditRow: { borderLeftWidth: 3 },
+  auditTag: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 },
   auditIconWrap: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   monthStatsRow: { flexDirection: 'row', alignItems: 'center' },
   balRow: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, marginTop: 10, paddingTop: 10 },

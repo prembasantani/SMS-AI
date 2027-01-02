@@ -132,7 +132,7 @@ describe('v4 account clubbing/merging (non-destructive & reversible)', () => {
     expect(bals).toHaveLength(1);
     expect(bals[0].balancePaise).toBe(450_00);
 
-    const portfolio = computePortfolioSummary(bals.map((b) => ({ kind: b.kind, linkedTo: b.linkedTo, balancePaise: b.balancePaise, outstandingPaise: b.outstandingPaise, excessCreditPaise: b.excessCreditPaise })));
+    const portfolio = computePortfolioSummary(bals.map((b) => ({ kind: b.kind, linkedTo: b.linkedTo, balancePaise: b.balancePaise, outstandingPaise: b.outstandingPaise, liabilityKind: b.liabilityKind })));
     expect(portfolio.totalAssetsPaise).toBe(450_00);
 
     const stmt = await repo.statement('icici:bank:417', 50);

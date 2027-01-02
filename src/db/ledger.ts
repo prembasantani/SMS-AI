@@ -304,6 +304,8 @@ export interface StatedValue {
   at: number;
 }
 
+export type LiabilityKind = 'user' | 'limit' | 'statement_due' | 'unknown';
+
 export interface BalanceInput {
   /** credit cards track the available limit; everything else the balance */
   isCard: boolean;
@@ -313,6 +315,10 @@ export interface BalanceInput {
   stated: StatedValue[];
   /** "Set current balance" (for cards: the available limit) */
   user: { paise: number; at: number } | null;
+  /** direct "Set outstanding owed" override for credit cards */
+  userOutstanding?: { paise: number; at: number } | null;
+  /** latest known statement/current due for credit cards (used as lower-bound fallback when total outstanding is unknown) */
+  statementDuePaise?: number | null;
   totalLimitPaise: number | null;
   month: { start: number; end: number };
 }
@@ -331,12 +337,16 @@ export interface BalanceResult {
    */
   stale: boolean;
   availableLimitPaise: number | null;
-  /** credit cards: totalLimit - availableLimit, or net debit - credit when unanchored. > 0 owed (liability); < 0 excess credit */
+  /**
+   * Credit cards: known money owed (>= 0) or null when unknown.
+   * Priority: (1) user-set outstanding, (2) max(0, totalLimit - availableLimit), (3) statement due fallback, (4) null (unknown).
+   * Never negative and never inferred from payments exceeding spends.
+   */
   outstandingPaise: number | null;
-  /** credit cards: positive excess credit when availableLimit > totalLimit or payments > spends (0 otherwise) */
-  excessCreditPaise: number;
+  /** How `outstandingPaise` was determined for credit cards; null for non-cards. */
+  liabilityKind: LiabilityKind | null;
   spentThisMonthPaise: number;
-  /** true when this balance/outstanding was derived purely from transactions without a bank/user anchor */
+  /** true when a bank/wallet/loan balance was derived purely from transactions without a bank/user anchor */
   derivedFromTxns: boolean;
 }
 
@@ -348,11 +358,12 @@ export const STALE_ANCHOR_MS = 45 * 24 * 60 * 60 * 1000;
  * anchor + credits after it − debits after it, skipping duplicates and excluded alerts; transfers count
  * because money moved. `estimated` when anything was added after the anchor.
  *
- * When NO anchor exists but the account has counted transactions, computes the accumulated net movement
- * (credits − debits) with `source: 'txns'`, `estimated: true`, `derivedFromTxns: true` so every account with
- * activity displays a real computed figure rather than hiding behind "Set balance". For credit cards without
- * a total limit anchor, `outstandingPaise` = debits − credits. An account with neither anchor nor transactions
- * returns null (never a fake ₹0).
+ * Non-cards with NO anchor but counted transactions compute net movement (credits − debits) with
+ * `source: 'txns'`, `estimated: true`, `derivedFromTxns: true`.
+ *
+ * Credit cards NEVER infer negative outstanding or "excess credit" from payments exceeding spends.
+ * Liability priority: (1) user-set outstanding, (2) max(0, totalLimit − availableLimit),
+ * (3) known statement due fallback (labeled clearly as statement/current due), (4) unknown (null).
  */
 export function computeBalance(inp: BalanceInput): BalanceResult {
   const want: StatedValue['kind'] = inp.isCard ? 'limit' : 'balance';
@@ -402,35 +413,58 @@ export function computeBalance(inp: BalanceInput): BalanceResult {
       estimated = false;
       stale = true;
     }
-  } else if (countedTxns > 0) {
-    // No bank/user anchor: derive accumulated net movement from this account's own counted transactions.
+  } else if (countedTxns > 0 && !inp.isCard) {
+    // Non-card with no bank/user anchor: derive accumulated net movement from counted transactions.
     source = 'txns';
     estimated = true;
     derivedFromTxns = true;
-    if (!inp.isCard) {
-      value = netTxns;
-    }
+    value = netTxns;
   }
 
   let outstandingPaise: number | null = null;
+  let liabilityKind: LiabilityKind | null = null;
+  let cardEstimated = estimated;
+  let cardSource = source;
+  let cardAnchorAt = anchor?.at ?? (derivedFromTxns ? latestTxnAt : null);
+
   if (inp.isCard) {
-    if (value !== null && inp.totalLimitPaise != null) outstandingPaise = inp.totalLimitPaise - value;
-    else if (countedTxns > 0 && !anchor) outstandingPaise = -netTxns;
-    else if (anchor && inp.totalLimitPaise == null && countedTxns > 0) {
-      // Stated available limit exists, but total limit is unknown -> compute net outstanding from counted card txns.
-      outstandingPaise = -netTxns;
+    if (inp.userOutstanding != null) {
+      let owed = Math.max(0, inp.userOutstanding.paise);
+      let moved = false;
+      for (const t of inp.txns) {
+        if (!t.counts || t.occurredAt <= inp.userOutstanding.at) continue;
+        owed += t.direction === 'debit' ? t.amountPaise : -t.amountPaise;
+        moved = true;
+      }
+      outstandingPaise = Math.max(0, owed);
+      liabilityKind = 'user';
+      if (moved) cardEstimated = true;
+      if (!anchor || inp.userOutstanding.at > anchor.at) {
+        cardSource = 'user';
+        cardAnchorAt = inp.userOutstanding.at;
+      }
+    } else if (value !== null && inp.totalLimitPaise != null) {
+      // Clamp to >= 0: never present available > total as negative outstanding or "excess credit".
+      outstandingPaise = Math.max(0, inp.totalLimitPaise - value);
+      liabilityKind = 'limit';
+    } else if (inp.statementDuePaise != null && inp.statementDuePaise > 0) {
+      outstandingPaise = inp.statementDuePaise;
+      liabilityKind = 'statement_due';
+    } else {
+      outstandingPaise = null;
+      liabilityKind = 'unknown';
     }
   }
-  const excessCreditPaise = outstandingPaise != null && outstandingPaise < 0 ? -outstandingPaise : 0;
+
   return {
     balancePaise: value,
-    source,
-    anchorAt: anchor?.at ?? (derivedFromTxns ? latestTxnAt : null),
-    estimated,
+    source: cardSource,
+    anchorAt: cardAnchorAt,
+    estimated: cardEstimated,
     stale,
     availableLimitPaise: inp.isCard ? value : null,
     outstandingPaise,
-    excessCreditPaise,
+    liabilityKind,
     spentThisMonthPaise: spent,
     derivedFromTxns,
   };
@@ -444,32 +478,38 @@ export interface PortfolioAccountInput {
   linkedTo?: string | null;
   balancePaise: number | null;
   outstandingPaise?: number | null;
-  excessCreditPaise?: number;
+  liabilityKind?: LiabilityKind | null;
   estimated?: boolean;
   derivedFromTxns?: boolean;
 }
 
 export interface PortfolioSummary {
-  /** Sum of bank/savings + loose debit cards + wallets (including negative estimates) + credit card excess credit. */
+  /** Sum of bank/savings + loose debit cards + wallets (including negative estimates). Never includes cards. */
   totalAssetsPaise: number;
-  /** Sum of credit card owed amounts (outstanding > 0) + loan balances owed. Always >= 0. */
+  /** Sum of known credit card owed amounts (including statement-due fallbacks) + loan balances owed. Always >= 0. */
   totalLiabilitiesPaise: number;
   /** totalAssetsPaise - totalLiabilitiesPaise. */
   netWorthPaise: number;
-  /** Accounts with neither a balance anchor nor any counted transactions. */
+  /** Accounts with neither a balance anchor nor any counted transactions (or unknown card liability). */
   accountsWithoutBalance: number;
   /** Accounts whose value is derived from transactions only (no bank/user anchor). */
   estimatedAccountCount: number;
+  /** Number of credit cards or loans whose liability is unknown (totalLiabilitiesPaise is partial when > 0). */
+  unknownLiabilityCount: number;
+  /** True when at least one credit card or loan has unknown liability. */
+  liabilitiesPartial: boolean;
+  /** True when at least one credit card uses statement due as a lower-bound liability fallback. */
+  hasStatementDueFallback: boolean;
 }
 
 export interface SectionTotals {
   bankPaise: number | null;
-  /** Total credit card outstanding owed across cards (always >= 0; never netted against another card's excess credit). */
+  /** Total known credit card owed across cards (always >= 0; includes statement-due fallbacks). */
   cardOwedPaise: number | null;
-  /** Total overpaid/excess credit across cards (always >= 0, shown separately, never added to assets). */
-  cardExcessPaise: number;
-  /** @deprecated Alias of `cardOwedPaise` (liabilities only, never netted with excess credit). */
-  cardNetOwedPaise: number | null;
+  /** Number of credit cards whose liability is unknown. */
+  cardUnknownCount: number;
+  /** True when any credit card in the section uses statement due as its liability fallback. */
+  cardHasStatementDueFallback: boolean;
   loanOwedPaise: number | null;
   walletPaise: number | null;
 }
@@ -478,8 +518,9 @@ export function computeSectionTotals(items: PortfolioAccountInput[]): SectionTot
   let bank = 0;
   let hasBank = false;
   let cardOwed = 0;
-  let cardExcess = 0;
-  let hasCard = false;
+  let hasCardKnown = false;
+  let cardUnknown = 0;
+  let cardDueFallback = false;
   let loan = 0;
   let hasLoan = false;
   let wallet = 0;
@@ -503,28 +544,30 @@ export function computeSectionTotals(items: PortfolioAccountInput[]): SectionTot
       }
     } else if (a.kind === 'credit_card') {
       if (a.outstandingPaise != null) {
-        hasCard = true;
-        if (a.outstandingPaise > 0) cardOwed += a.outstandingPaise;
-        else if (a.outstandingPaise < 0) cardExcess += a.excessCreditPaise ?? -a.outstandingPaise;
+        hasCardKnown = true;
+        cardOwed += Math.max(0, a.outstandingPaise);
+        if (a.liabilityKind === 'statement_due') cardDueFallback = true;
+      } else {
+        cardUnknown += 1;
       }
     }
   }
   return {
     bankPaise: hasBank ? bank : null,
-    cardOwedPaise: hasCard ? cardOwed : null,
-    cardExcessPaise: cardExcess,
-    cardNetOwedPaise: hasCard ? cardOwed : null,
+    cardOwedPaise: hasCardKnown ? cardOwed : null,
+    cardUnknownCount: cardUnknown,
+    cardHasStatementDueFallback: cardDueFallback,
     loanOwedPaise: hasLoan ? loan : null,
     walletPaise: hasWallet ? wallet : null,
   };
 }
 
 /**
- * Portfolio summary (v7 liability rules):
+ * Portfolio summary (v8 liability rules):
  * - Total Assets: bank/savings + loose debit cards + wallets (including negative bank estimates).
- *   Credit-card available limits AND excess card credits are NEVER added to Total Assets.
- * - Total Liabilities: every credit card's positive outstanding owed + loan balances owed.
- *   One card's excess credit never reduces another card's debt.
+ *   Credit-card available limits and balances are NEVER added to Total Assets.
+ * - Total Liabilities: every credit card's known owed amount (user, limit diff >= 0, or statement-due fallback)
+ *   + loan balances owed. Never netted across cards. Tracks `liabilitiesPartial` when any liability is unknown.
  * - Net Value = Total Assets - Total Liabilities.
  */
 export function computePortfolioSummary(items: PortfolioAccountInput[]): PortfolioSummary {
@@ -532,18 +575,23 @@ export function computePortfolioSummary(items: PortfolioAccountInput[]): Portfol
   let liabilities = 0;
   let missing = 0;
   let estimated = 0;
+  let unknownLiability = 0;
+  let dueFallback = false;
   for (const a of items) {
     if (a.linkedTo) continue;
     if (a.derivedFromTxns) estimated += 1;
     if (a.kind === 'credit_card') {
       if (a.outstandingPaise == null) {
         missing += 1;
+        unknownLiability += 1;
         continue;
       }
-      if (a.outstandingPaise > 0) liabilities += a.outstandingPaise;
+      liabilities += Math.max(0, a.outstandingPaise);
+      if (a.liabilityKind === 'statement_due') dueFallback = true;
     } else if (a.kind === 'loan') {
       if (a.balancePaise == null) {
         missing += 1;
+        unknownLiability += 1;
         continue;
       }
       liabilities += Math.abs(a.balancePaise);
@@ -561,6 +609,9 @@ export function computePortfolioSummary(items: PortfolioAccountInput[]): Portfol
     netWorthPaise: assets - liabilities,
     accountsWithoutBalance: missing,
     estimatedAccountCount: estimated,
+    unknownLiabilityCount: unknownLiability,
+    liabilitiesPartial: unknownLiability > 0,
+    hasStatementDueFallback: dueFallback,
   };
 }
 
@@ -867,4 +918,30 @@ export function computeMonthNet(
     reconciled: diff === 0,
     adjustmentPaise: diff === 0 ? null : diff,
   };
+}
+
+// ---------- Combined account timeline (transactions + audit entries, v8) ----------
+
+export type TimelineEntry<T, A> =
+  | { kind: 'txn'; key: string; at: number; txn: T }
+  | { kind: 'audit'; key: string; at: number; audit: A };
+
+/**
+ * Merges actual transactions (`occurred_at`) and local audit entries (`created_at`) into a single
+ * newest-first timeline without duplicating or mixing audit rows into transaction counts or totals.
+ */
+export function buildAccountTimeline<
+  T extends { id: string; occurred_at: number },
+  A extends { id: string; created_at: number },
+>(txns: T[], audits: A[]): TimelineEntry<T, A>[] {
+  const out: TimelineEntry<T, A>[] = [];
+  for (const txn of txns) out.push({ kind: 'txn', key: `t:${txn.id}`, at: txn.occurred_at, txn });
+  for (const audit of audits) out.push({ kind: 'audit', key: `a:${audit.id}`, at: audit.created_at, audit });
+  out.sort((a, b) => {
+    if (b.at !== a.at) return b.at - a.at;
+    // Tie-break deterministically: audit edit recorded right at/after a txn sits just above it.
+    if (a.kind !== b.kind) return a.kind === 'audit' ? -1 : 1;
+    return b.key.localeCompare(a.key);
+  });
+  return out;
 }

@@ -108,7 +108,7 @@ describe('computeBalance', () => {
       stale: false,
       availableLimitPaise: null,
       outstandingPaise: null,
-      excessCreditPaise: 0,
+      liabilityKind: null,
       spentThisMonthPaise: 120_00,
       derivedFromTxns: true,
     });
@@ -121,7 +121,7 @@ describe('computeBalance', () => {
       stale: false,
       availableLimitPaise: null,
       outstandingPaise: null,
-      excessCreditPaise: 0,
+      liabilityKind: null,
       spentThisMonthPaise: 0,
       derivedFromTxns: false,
     });
@@ -138,38 +138,38 @@ describe('computeBalance', () => {
       ],
       stated: [{ kind: 'balance', paise: 1, at: T + 3 * DAY }], // a bank balance never anchors a card
     }));
-    expect(r).toMatchObject({ balancePaise: 63_000_00, availableLimitPaise: 63_000_00, outstandingPaise: 37_000_00, estimated: true, spentThisMonthPaise: 3_000_00 });
+    expect(r).toMatchObject({ balancePaise: 63_000_00, availableLimitPaise: 63_000_00, outstandingPaise: 37_000_00, liabilityKind: 'limit', estimated: true, spentThisMonthPaise: 3_000_00 });
   });
 
-  it('credit card without a total limit has no outstanding', () => {
+  it('credit card without a total limit or statement due has unknown outstanding', () => {
     const r = computeBalance(input({ isCard: true, stated: [{ kind: 'limit', paise: 20_965_44, at: T }] }));
-    expect(r).toMatchObject({ availableLimitPaise: 20_965_44, outstandingPaise: null, excessCreditPaise: 0, estimated: false, source: 'bank' });
+    expect(r).toMatchObject({ availableLimitPaise: 20_965_44, outstandingPaise: null, liabilityKind: 'unknown', estimated: false, source: 'bank' });
   });
 
-  it('credit card excess/overpaid balance reports negative outstanding and positive excessCreditPaise', () => {
+  it('credit card with available > total clamps to 0 owed (never negative outstanding or excess credit)', () => {
     const r = computeBalance(input({
       isCard: true,
       totalLimitPaise: 1_00_000_00,
       stated: [{ kind: 'limit', paise: 1_05_000_00, at: T }],
     }));
-    expect(r).toMatchObject({ availableLimitPaise: 1_05_000_00, outstandingPaise: -5_000_00, excessCreditPaise: 5_000_00 });
+    expect(r).toMatchObject({ availableLimitPaise: 1_05_000_00, outstandingPaise: 0, liabilityKind: 'limit' });
   });
 });
 
 describe('computePortfolioSummary', () => {
-  it('computes assets, liabilities, and net worth keeping card limits and excess credit out of assets', () => {
+  it('computes assets, liabilities, net worth, and partial flag keeping cards out of assets', () => {
     const s = computePortfolioSummary([
       { kind: 'bank', balancePaise: 50_000_00 },
       { kind: 'bank', balancePaise: -2_000_00 }, // negative estimate surfaced honestly
       { kind: 'bank', linkedTo: 'hdfc:bank:1234', balancePaise: null }, // linked debit card skipped
       { kind: 'wallet', balancePaise: 1_500_00 },
-      { kind: 'credit_card', balancePaise: 60_000_00, outstandingPaise: 15_000_00, excessCreditPaise: 0 },
-      { kind: 'credit_card', balancePaise: 1_03_000_00, outstandingPaise: -3_000_00, excessCreditPaise: 3_000_00 },
+      { kind: 'credit_card', balancePaise: 60_000_00, outstandingPaise: 15_000_00, liabilityKind: 'limit' },
+      { kind: 'credit_card', balancePaise: 1_03_000_00, outstandingPaise: 0, liabilityKind: 'limit' },
       { kind: 'loan', balancePaise: 10_000_00 },
       { kind: 'wallet', balancePaise: null }, // missing anchor
     ]);
-    // Assets: 50000 - 2000 + 1500 = 49500 (card limits and excess credit excluded!)
-    // Liabilities: 15000 + 10000 = 25000 (excess credit never nets another card's debt!)
+    // Assets: 50000 - 2000 + 1500 = 49500 (card limits excluded)
+    // Liabilities: 15000 + 10000 = 25000
     // Net: 24500
     expect(s).toEqual({
       totalAssetsPaise: 49_500_00,
@@ -177,6 +177,9 @@ describe('computePortfolioSummary', () => {
       netWorthPaise: 24_500_00,
       accountsWithoutBalance: 1,
       estimatedAccountCount: 0,
+      unknownLiabilityCount: 0,
+      liabilitiesPartial: false,
+      hasStatementDueFallback: false,
     });
   });
 });

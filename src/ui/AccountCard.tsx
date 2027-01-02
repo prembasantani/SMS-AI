@@ -60,8 +60,9 @@ function IssuerMark({ a, size = 42 }: { a: AccountRowV2; size?: number }) {
 
 /**
  * Account card: issuer, always-visible masked number pill, balance on the right without squeezing the
- * account name, and full balance source text cleanly underneath. Credit cards show available,
- * outstanding (red), or excess credit (green +). Linked debit cards & clubbed accounts show neatly below.
+ * account name, and full balance source text cleanly underneath. Credit cards show money owed
+ * (red −₹X, statement due fallback, or Outstanding unknown) with available limit secondary.
+ * Linked debit cards & clubbed accounts show neatly below.
  */
 export function AccountCard({
   a,
@@ -95,27 +96,30 @@ export function AccountCard({
   const amount = isCard ? null : balance?.balancePaise ?? null;
   const availableLimit = isCard ? balance?.availableLimitPaise ?? a.avail_limit_paise : null;
   const isNegative = !isCard && amount != null && amount < 0;
-  const excess = isCard ? (balance?.excessCreditPaise ?? (balance?.outstandingPaise != null && balance.outstandingPaise < 0 ? -balance.outstandingPaise : 0)) : 0;
   const outstanding = isCard ? balance?.outstandingPaise ?? null : null;
+  const liabKind = isCard ? balance?.liabilityKind ?? (outstanding != null ? 'limit' : 'unknown') : null;
+  const isDueFallback = isCard && liabKind === 'statement_due';
   const derivedTxns = balance?.source === 'txns' || !!balance?.derivedFromTxns;
   const source = isCard
     ? outstanding != null
-      ? derivedTxns
-        ? balanceSource(balance)
-        : `as per ${balance?.source === 'user' ? 'your limit entry' : 'bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
+      ? isDueFallback
+        ? `statement due${balance?.statementDueAt != null ? ` · ${dayMonth(balance.statementDueAt)}` : ''} (total outstanding unknown)`
+        : liabKind === 'user'
+          ? `set by you${balance?.userOutstandingAt != null ? ` · ${dayMonth(balance.userOutstandingAt)}` : ''}${balance?.estimated ? ' · ≈ estimated' : ''}`
+          : `from total & available limit${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
       : availableLimit != null
-        ? `limit ${balance?.estimated ? '≈ estimated' : 'as per bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
+        ? `available limit as per ${balance?.source === 'user' ? 'your entry' : 'bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
         : null
     : balanceSource(balance);
   const amountColor = isLoan ? colors.danger : isNegative ? colors.danger : colors.text;
   const label = [
     `${issuerDisplay} ${kindLabel(a.kind, a.key)}${a.last ? ` ending ${a.last}` : ''}.`,
     isCard
-      ? excess > 0
-        ? `Excess credit plus ${formatPaise(excess)}.`
-        : outstanding != null
-          ? `Outstanding owed ${outstanding > 0 ? 'minus ' : ''}${formatPaise(outstanding)}.`
-          : 'Outstanding unknown.'
+      ? outstanding != null
+        ? outstanding > 0
+          ? `${isDueFallback ? 'Statement due' : 'Outstanding owed'} minus ${formatPaise(outstanding)}.`
+          : 'No outstanding liability.'
+        : 'Outstanding unknown.'
       : amount != null
         ? `${isLoan ? 'Balance owed' : 'Balance'} ${formatPaise(amount)}, ${source}.`
         : 'No balance yet.',
@@ -143,22 +147,24 @@ export function AccountCard({
           </View>
         </View>
         {isCard ? (
-          excess > 0 ? (
-            <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-              <Text style={[fonts.display, { color: colors.success, fontSize: 18 }]} testID={`excess-${a.key}`}>
-                {derivedTxns ? '≈ ' : ''}+{formatPaise(excess)}
-              </Text>
-              <Text style={{ color: colors.success, fontSize: 10, fontWeight: '700' }}>Excess credit</Text>
-            </View>
-          ) : outstanding != null ? (
-            <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-              <Text style={[fonts.display, { color: outstanding > 0 ? colors.danger : colors.text, fontSize: 18 }]} testID={`balance-${a.key}`}>
-                {derivedTxns ? '≈ ' : ''}
-                {outstanding > 0 ? '−' : ''}
-                {formatPaise(outstanding)}
-              </Text>
-              <Text style={{ color: colors.textMuted, fontSize: 10, fontWeight: '600' }}>Outstanding</Text>
-            </View>
+          outstanding != null ? (
+            outstanding > 0 ? (
+              <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+                <Text style={[fonts.display, { color: colors.danger, fontSize: 18 }]} testID={`balance-${a.key}`}>
+                  {balance?.estimated && !isDueFallback ? '≈ ' : ''}−{formatPaise(outstanding)}
+                </Text>
+                <Text style={{ color: colors.textMuted, fontSize: 10, fontWeight: '600' }}>
+                  {isDueFallback ? 'Statement due' : 'Outstanding'}
+                </Text>
+              </View>
+            ) : (
+              <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+                <Text style={[fonts.display, { color: colors.text, fontSize: 18 }]} testID={`balance-${a.key}`}>
+                  {formatPaise(0)}
+                </Text>
+                <Text style={{ color: colors.textMuted, fontSize: 10, fontWeight: '600' }}>No outstanding</Text>
+              </View>
+            )
           ) : (
             <Text style={{ color: colors.textMuted, fontSize: 12, flexShrink: 0, textAlign: 'right' }} testID={`outstanding-unknown-${a.key}`}>
               Outstanding{'\n'}unknown
@@ -199,13 +205,13 @@ export function AccountCard({
         <View style={[styles.line, { borderTopColor: colors.border }]}>
           <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>Available limit</Text>
           <Text style={{ color: colors.textMuted, fontSize: 13, fontWeight: '700' }} testID={`avail-limit-${a.key}`}>
-            {balance?.estimated ? '≈ ' : ''}
+            {balance?.estimated && liabKind !== 'user' ? '≈ ' : ''}
             {formatPaise(availableLimit)}
           </Text>
         </View>
       ) : null}
 
-      {isCard && balance?.statementDuePaise != null ? (
+      {isCard && !isDueFallback && balance?.statementDuePaise != null ? (
         <View style={[styles.line, { borderTopColor: colors.border }]}>
           <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>Statement due{balance.statementDueAt != null ? ` · ${dayMonth(balance.statementDueAt)}` : ''}</Text>
           <Text style={{ color: colors.text, fontSize: 14, fontWeight: '800' }}>{formatPaise(balance.statementDuePaise)}</Text>

@@ -46,7 +46,8 @@ export interface AccountBalance {
   stale?: boolean;
   availableLimitPaise?: number | null;
   outstandingPaise?: number | null;
-  excessCreditPaise?: number;
+  liabilityKind?: 'user' | 'limit' | 'statement_due' | 'unknown' | null;
+  userOutstandingAt?: number | null;
   spentThisMonthPaise: number;
   derivedFromTxns?: boolean;
   statementDuePaise?: number | null;
@@ -315,6 +316,18 @@ export async function renameAccount(accountKey: string, displayName: string | nu
   if (!f) return false;
   await f(accountKey, displayName);
   return true;
+}
+
+export async function setUserOutstanding(accountKey: string, outstandingPaise: number, at?: number): Promise<boolean> {
+  const f = fn<(k: string, paise: number, at?: number) => Promise<void>>('setUserOutstanding');
+  if (!f) return false;
+  await f(accountKey, outstandingPaise, at);
+  return true;
+}
+
+export async function clearUserOutstanding(accountKey: string): Promise<void> {
+  const f = fn<(k: string) => Promise<void>>('clearUserOutstanding');
+  if (f) await f(accountKey);
 }
 
 export async function listAccountRules(): Promise<AccountRule[]> {

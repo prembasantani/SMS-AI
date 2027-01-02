@@ -142,26 +142,29 @@ describe('v7 monthly net movement reconciliation', () => {
 });
 
 describe('v7 credit card liabilities (never assets)', () => {
-  it('keeps card available limits and excess credit out of assets and never nets excess across cards', () => {
+  it('keeps card available limits out of assets and never nets liabilities across cards', () => {
     const items = [
       { kind: 'bank' as const, balancePaise: 10_000_00 },
-      { kind: 'credit_card' as const, balancePaise: 80_000_00, outstandingPaise: 20_000_00, excessCreditPaise: 0 },
-      { kind: 'credit_card' as const, balancePaise: 1_05_000_00, outstandingPaise: -5_000_00, excessCreditPaise: 5_000_00 },
-      { kind: 'credit_card' as const, balancePaise: 50_000_00, outstandingPaise: null, excessCreditPaise: 0 }, // unknown outstanding
+      { kind: 'credit_card' as const, balancePaise: 80_000_00, outstandingPaise: 20_000_00, liabilityKind: 'limit' as const },
+      { kind: 'credit_card' as const, balancePaise: 1_05_000_00, outstandingPaise: 0, liabilityKind: 'limit' as const },
+      { kind: 'credit_card' as const, balancePaise: 50_000_00, outstandingPaise: null, liabilityKind: 'unknown' as const }, // unknown outstanding
       { kind: 'loan' as const, balancePaise: 15_000_00 },
     ];
     expect(computePortfolioSummary(items)).toEqual({
       totalAssetsPaise: 10_000_00,
-      totalLiabilitiesPaise: 35_000_00, // 20k owed + 15k loan (5k excess does NOT offset 20k debt)
+      totalLiabilitiesPaise: 35_000_00, // 20k owed + 15k loan
       netWorthPaise: -25_000_00,
       accountsWithoutBalance: 1, // unknown-outstanding card
       estimatedAccountCount: 0,
+      unknownLiabilityCount: 1,
+      liabilitiesPartial: true,
+      hasStatementDueFallback: false,
     });
     expect(computeSectionTotals(items)).toEqual({
       bankPaise: 10_000_00,
       cardOwedPaise: 20_000_00,
-      cardExcessPaise: 5_000_00,
-      cardNetOwedPaise: 20_000_00,
+      cardUnknownCount: 1,
+      cardHasStatementDueFallback: false,
       loanOwedPaise: 15_000_00,
       walletPaise: null,
     });

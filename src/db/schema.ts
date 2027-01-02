@@ -276,4 +276,8 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX idx_audit_account_time ON audit_log(account_key, created_at DESC);
   CREATE INDEX idx_audit_time ON audit_log(created_at DESC);
   `,
+  `
+  ALTER TABLE account_state ADD COLUMN user_outstanding_paise INTEGER;
+  ALTER TABLE account_state ADD COLUMN user_outstanding_at INTEGER;
+  `,
 ];
