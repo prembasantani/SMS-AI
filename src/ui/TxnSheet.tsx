@@ -226,7 +226,10 @@ export function TxnSheet({ txnId, onClose }: { txnId: string | null; onClose: ()
               testID="txn-open-message"
               onPress={() => {
                 onClose();
-                nav.navigate('Thread', { key: t.thread_key! });
+                nav.navigate('Thread', {
+                  key: t.thread_key!,
+                  highlightMessageId: t.message_id ?? undefined,
+                });
               }}
             />
           ) : null}

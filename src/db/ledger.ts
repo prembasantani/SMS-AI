@@ -464,7 +464,11 @@ export interface PortfolioSummary {
 
 export interface SectionTotals {
   bankPaise: number | null;
-  /** Positive = owed (liability, show red −); negative = net excess credit (show green +). */
+  /** Total credit card outstanding owed across cards (always >= 0; never netted against another card's excess credit). */
+  cardOwedPaise: number | null;
+  /** Total overpaid/excess credit across cards (always >= 0, shown separately, never added to assets). */
+  cardExcessPaise: number;
+  /** @deprecated Alias of `cardOwedPaise` (liabilities only, never netted with excess credit). */
   cardNetOwedPaise: number | null;
   loanOwedPaise: number | null;
   walletPaise: number | null;
@@ -473,7 +477,8 @@ export interface SectionTotals {
 export function computeSectionTotals(items: PortfolioAccountInput[]): SectionTotals {
   let bank = 0;
   let hasBank = false;
-  let cardNet = 0;
+  let cardOwed = 0;
+  let cardExcess = 0;
   let hasCard = false;
   let loan = 0;
   let hasLoan = false;
@@ -498,19 +503,30 @@ export function computeSectionTotals(items: PortfolioAccountInput[]): SectionTot
       }
     } else if (a.kind === 'credit_card') {
       if (a.outstandingPaise != null) {
-        cardNet += a.outstandingPaise;
         hasCard = true;
+        if (a.outstandingPaise > 0) cardOwed += a.outstandingPaise;
+        else if (a.outstandingPaise < 0) cardExcess += a.excessCreditPaise ?? -a.outstandingPaise;
       }
     }
   }
   return {
     bankPaise: hasBank ? bank : null,
-    cardNetOwedPaise: hasCard ? cardNet : null,
+    cardOwedPaise: hasCard ? cardOwed : null,
+    cardExcessPaise: cardExcess,
+    cardNetOwedPaise: hasCard ? cardOwed : null,
     loanOwedPaise: hasLoan ? loan : null,
     walletPaise: hasWallet ? wallet : null,
   };
 }
 
+/**
+ * Portfolio summary (v7 liability rules):
+ * - Total Assets: bank/savings + loose debit cards + wallets (including negative bank estimates).
+ *   Credit-card available limits AND excess card credits are NEVER added to Total Assets.
+ * - Total Liabilities: every credit card's positive outstanding owed + loan balances owed.
+ *   One card's excess credit never reduces another card's debt.
+ * - Net Value = Total Assets - Total Liabilities.
+ */
 export function computePortfolioSummary(items: PortfolioAccountInput[]): PortfolioSummary {
   let assets = 0;
   let liabilities = 0;
@@ -525,7 +541,6 @@ export function computePortfolioSummary(items: PortfolioAccountInput[]): Portfol
         continue;
       }
       if (a.outstandingPaise > 0) liabilities += a.outstandingPaise;
-      else if (a.outstandingPaise < 0) assets += a.excessCreditPaise ?? -a.outstandingPaise;
     } else if (a.kind === 'loan') {
       if (a.balancePaise == null) {
         missing += 1;
@@ -824,4 +839,32 @@ export function computeMonthBalances(
   const openingPaise = closingPaise - netInMonth;
   const lastActivityAt = lastBefore ?? (anchorAt != null && anchorAt < monthStart ? anchorAt : null);
   return { openingPaise, closingPaise, lastActivityAt };
+}
+
+export interface MonthNetSummary {
+  /** Received - Spent (positive = net inflow, negative = net outflow). */
+  netPaise: number;
+  /** True when Opening + Received - Spent equals Closing exactly (or when no anchor exists). */
+  reconciled: boolean;
+  /** Non-zero difference Closing - (Opening + Received - Spent) caused by transfers, ATM withdrawals, or manual adjustments. */
+  adjustmentPaise: number | null;
+}
+
+/** Explains monthly net movement and checks whether Opening + Received - Spent = Closing. */
+export function computeMonthNet(
+  openingPaise: number | null | undefined,
+  closingPaise: number | null | undefined,
+  spentPaise: number,
+  receivedPaise: number,
+): MonthNetSummary {
+  const netPaise = receivedPaise - spentPaise;
+  if (openingPaise == null || closingPaise == null) {
+    return { netPaise, reconciled: true, adjustmentPaise: null };
+  }
+  const diff = closingPaise - (openingPaise + netPaise);
+  return {
+    netPaise,
+    reconciled: diff === 0,
+    adjustmentPaise: diff === 0 ? null : diff,
+  };
 }

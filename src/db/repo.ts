@@ -744,6 +744,88 @@ export async function accountAllTxns(accountKey: string): Promise<TxnRow[]> {
   );
 }
 
+export type AuditKind =
+  | 'balance_set'
+  | 'balance_update'
+  | 'balance_clear'
+  | 'txn_category'
+  | 'txn_account'
+  | 'txn_excluded'
+  | 'cash_create'
+  | 'cash_edit'
+  | 'cash_delete';
+
+export interface AuditRow {
+  id: string;
+  source: string;
+  kind: AuditKind;
+  account_key: string | null;
+  txn_id: string | null;
+  label: string;
+  before_text: string | null;
+  after_text: string | null;
+  before_paise: number | null;
+  after_paise: number | null;
+  created_at: number;
+}
+
+function newAuditId(): string {
+  return `a:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function appendAuditTx(
+  d: Db,
+  entry: {
+    source?: string;
+    kind: AuditKind;
+    accountKey: string | null;
+    txnId?: string | null;
+    label: string;
+    beforeText?: string | null;
+    afterText?: string | null;
+    beforePaise?: number | null;
+    afterPaise?: number | null;
+    createdAt?: number;
+  },
+): Promise<void> {
+  await d.runAsync(
+    `INSERT INTO audit_log (id, source, kind, account_key, txn_id, label, before_text, after_text, before_paise, after_paise, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    newAuditId(),
+    entry.source ?? 'user',
+    entry.kind,
+    entry.accountKey,
+    entry.txnId ?? null,
+    entry.label,
+    entry.beforeText ?? null,
+    entry.afterText ?? null,
+    entry.beforePaise ?? null,
+    entry.afterPaise ?? null,
+    entry.createdAt ?? Date.now(),
+  );
+}
+
+/**
+ * Append-only local activity & edit history for an account (including clubbed/merged keys).
+ * Audit rows are never inferred from SMS imports and never affect balances, budgets, or totals.
+ */
+export async function listAuditForAccount(accountKey: string, limit = 100): Promise<AuditRow[]> {
+  if (accountKey === CASH_ACCOUNT_KEY) {
+    return db().getAllAsync<AuditRow>(
+      `SELECT * FROM audit_log WHERE account_key = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      CASH_ACCOUNT_KEY,
+      limit,
+    );
+  }
+  const acc = await getAccount(accountKey);
+  const keys = acc ? [...new Set([acc.key, ...acc.mergedKeys, ...acc.linkedCards])] : [accountKey];
+  return db().getAllAsync<AuditRow>(
+    `SELECT * FROM audit_log WHERE account_key IN (${placeholders(keys.length)}) ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+    ...keys,
+    limit,
+  );
+}
+
 /** Batch-save multiple edits from TxnSheet in one transaction and emit once. */
 export async function saveTxnEdits(
   id: string,
@@ -758,11 +840,25 @@ export async function saveTxnEdits(
   const t = await getTxn(id);
   if (!t) return;
   let touchedBudgets = false;
+  let wroteAudit = false;
+  const effectiveAcct = changes.accountChanged ? (changes.accountKey ?? null) : (t.acct ?? null);
+  const who = t.counterparty ?? t.note ?? (t.direction === 'debit' ? 'Payment' : 'Received');
   await write(async (d) => {
     if (changes.categoryId !== undefined) {
       touchedBudgets = true;
       if (t.source === 'manual') await d.runAsync('UPDATE txns SET category_id = ? WHERE id = ?', changes.categoryId, id);
       else await upsertEdit(d, id, 'category_id', changes.categoryId);
+      if (changes.categoryId !== t.cat) {
+        wroteAudit = true;
+        await appendAuditTx(d, {
+          kind: 'txn_category',
+          accountKey: effectiveAcct,
+          txnId: id,
+          label: `Category changed: ${who}`,
+          beforeText: t.cat,
+          afterText: changes.categoryId,
+        });
+      }
       const norm = t.counterparty_norm ?? (t.counterparty ? normalizeCounterparty(t.counterparty) : null);
       if (changes.always && norm) {
         await d.runAsync(
@@ -776,6 +872,17 @@ export async function saveTxnEdits(
     if (changes.accountChanged) {
       const accountKey = changes.accountKey ?? null;
       await upsertEdit(d, id, 'account_key', accountKey);
+      if (accountKey !== (t.acct ?? null)) {
+        wroteAudit = true;
+        await appendAuditTx(d, {
+          kind: 'txn_account',
+          accountKey: accountKey ?? t.acct ?? null,
+          txnId: id,
+          label: `Account changed: ${who}`,
+          beforeText: t.acct ?? 'Unassigned',
+          afterText: accountKey ?? 'Unassigned',
+        });
+      }
       if (accountKey && t.acct == null && t.source !== 'manual' && t.hint_issuer && t.hint_kind) {
         await d.runAsync(
           `INSERT OR REPLACE INTO account_rules (id, source, issuer_id, kind, last, account_key, created_at)
@@ -794,13 +901,26 @@ export async function saveTxnEdits(
     if (changes.excluded !== undefined) {
       touchedBudgets = true;
       await upsertEdit(d, id, 'excluded', changes.excluded ? 1 : 0);
+      if (changes.excluded !== (t.excluded === 1)) {
+        wroteAudit = true;
+        await appendAuditTx(d, {
+          kind: 'txn_excluded',
+          accountKey: effectiveAcct,
+          txnId: id,
+          label: changes.excluded ? `Excluded from totals: ${who}` : `Included in totals: ${who}`,
+          beforeText: t.excluded === 1 ? 'Excluded' : 'Included',
+          afterText: changes.excluded ? 'Excluded' : 'Included',
+        });
+      }
     }
   });
   if (touchedBudgets) {
-    emit('money', 'budgets', 'messages');
+    if (wroteAudit) emit('money', 'budgets', 'messages', 'activity');
+    else emit('money', 'budgets', 'messages');
     void checkBudgetAlerts();
   } else {
-    emit('money', 'messages');
+    if (wroteAudit) emit('money', 'messages', 'activity');
+    else emit('money', 'messages');
   }
 }
 
@@ -859,9 +979,20 @@ async function upsertEdit(d: ReturnType<typeof db>, fp: string, field: 'category
 export async function setTxnCategory(id: string, categoryId: string, always: boolean): Promise<void> {
   const t = await getTxn(id);
   if (!t) return;
+  const who = t.counterparty ?? t.note ?? (t.direction === 'debit' ? 'Payment' : 'Received');
   await write(async (d) => {
     if (t.source === 'manual') await d.runAsync('UPDATE txns SET category_id = ? WHERE id = ?', categoryId, id);
     else await upsertEdit(d, id, 'category_id', categoryId);
+    if (categoryId !== t.cat) {
+      await appendAuditTx(d, {
+        kind: 'txn_category',
+        accountKey: t.acct ?? null,
+        txnId: id,
+        label: `Category changed: ${who}`,
+        beforeText: t.cat,
+        afterText: categoryId,
+      });
+    }
     const norm = t.counterparty_norm ?? (t.counterparty ? normalizeCounterparty(t.counterparty) : null);
     if (always && norm) {
       await d.runAsync(
@@ -872,7 +1003,7 @@ export async function setTxnCategory(id: string, categoryId: string, always: boo
       await d.runAsync(`UPDATE txns SET category_id = ? WHERE counterparty_norm = ? AND source <> 'manual'`, categoryId, norm);
     }
   });
-  emit('money', 'budgets', 'messages');
+  emit('money', 'budgets', 'messages', 'activity');
   void checkBudgetAlerts();
 }
 
@@ -883,8 +1014,19 @@ export async function setTxnCategory(id: string, categoryId: string, always: boo
  */
 export async function setTxnAccount(id: string, accountKey: string | null): Promise<void> {
   const t = await getTxn(id);
+  const who = t ? (t.counterparty ?? t.note ?? (t.direction === 'debit' ? 'Payment' : 'Received')) : id;
   await write(async (d) => {
     await upsertEdit(d, id, 'account_key', accountKey);
+    if (t && accountKey !== (t.acct ?? null)) {
+      await appendAuditTx(d, {
+        kind: 'txn_account',
+        accountKey: accountKey ?? t.acct ?? null,
+        txnId: id,
+        label: `Account changed: ${who}`,
+        beforeText: t.acct ?? 'Unassigned',
+        afterText: accountKey ?? 'Unassigned',
+      });
+    }
     if (accountKey && t && t.acct == null && t.source !== 'manual' && t.hint_issuer && t.hint_kind) {
       await d.runAsync(
         `INSERT OR REPLACE INTO account_rules (id, source, issuer_id, kind, last, account_key, created_at)
@@ -900,14 +1042,26 @@ export async function setTxnAccount(id: string, accountKey: string | null): Prom
       await resolveAccountsTx(d);
     }
   });
-  emit('money', 'messages');
+  emit('money', 'messages', 'activity');
 }
 
 export async function setTxnExcluded(id: string, excluded: boolean): Promise<void> {
+  const t = await getTxn(id);
+  const who = t ? (t.counterparty ?? t.note ?? (t.direction === 'debit' ? 'Payment' : 'Received')) : id;
   await write(async (d) => {
     await upsertEdit(d, id, 'excluded', excluded ? 1 : 0);
-  }, { transaction: false });
-  emit('money', 'budgets', 'messages');
+    if (t && excluded !== (t.excluded === 1)) {
+      await appendAuditTx(d, {
+        kind: 'txn_excluded',
+        accountKey: t.acct ?? null,
+        txnId: id,
+        label: excluded ? `Excluded from totals: ${who}` : `Included in totals: ${who}`,
+        beforeText: t.excluded === 1 ? 'Excluded' : 'Included',
+        afterText: excluded ? 'Excluded' : 'Included',
+      });
+    }
+  });
+  emit('money', 'budgets', 'messages', 'activity');
   void checkBudgetAlerts();
 }
 
@@ -939,10 +1093,11 @@ function newId(): string {
 
 export async function saveCash(input: CashInput, id?: string): Promise<string> {
   if (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0) throw new Error('Amount must be more than zero');
+  const existing = id ? await getTxn(id) : null;
   const txnId = id ?? newId();
   const note = input.note.trim() || null;
-  await write((d) =>
-    d.runAsync(
+  await write(async (d) => {
+    await d.runAsync(
       `INSERT INTO txns (id, source, message_id, account_key, direction, amount_paise, counterparty, counterparty_norm,
          category_id, is_transfer, reference, balance_paise, avail_limit_paise, occurred_at, duplicate_of, note)
        VALUES (?, 'manual', NULL, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, NULL, ?)
@@ -958,17 +1113,43 @@ export async function saveCash(input: CashInput, id?: string): Promise<string> {
       input.categoryId,
       input.occurredAt,
       note,
-    ),
-    { transaction: false },
-  );
-  emit('money', 'budgets');
+    );
+    await appendAuditTx(d, {
+      kind: existing ? 'cash_edit' : 'cash_create',
+      accountKey: CASH_ACCOUNT_KEY,
+      txnId,
+      label: existing
+        ? `Cash entry edited${note ? `: ${note}` : ''}`
+        : `Cash entry added${note ? `: ${note}` : ''}`,
+      beforeText: existing ? `${existing.direction} · ${existing.cat}` : null,
+      afterText: `${input.direction} · ${input.categoryId}`,
+      beforePaise: existing ? existing.amount_paise : null,
+      afterPaise: input.amountPaise,
+    });
+  });
+  emit('money', 'budgets', 'activity');
   void checkBudgetAlerts();
   return txnId;
 }
 
 export async function deleteCash(id: string): Promise<void> {
-  await write((d) => d.runAsync(`DELETE FROM txns WHERE id = ? AND source = 'manual'`, id), { transaction: false });
-  emit('money', 'budgets');
+  const existing = await getTxn(id);
+  await write(async (d) => {
+    await d.runAsync(`DELETE FROM txns WHERE id = ? AND source = 'manual'`, id);
+    if (existing && existing.source === 'manual') {
+      await appendAuditTx(d, {
+        kind: 'cash_delete',
+        accountKey: CASH_ACCOUNT_KEY,
+        txnId: id,
+        label: `Cash entry deleted${existing.note ? `: ${existing.note}` : ''}`,
+        beforeText: `${existing.direction} · ${existing.cat}`,
+        afterText: null,
+        beforePaise: existing.amount_paise,
+        afterPaise: null,
+      });
+    }
+  });
+  emit('money', 'budgets', 'activity');
 }
 
 // ---------- reminders ----------
@@ -1475,30 +1656,56 @@ async function requireAccount(key: string): Promise<AccountRow> {
   return a;
 }
 
-/** "Set current balance" (for a credit card: its available limit) as of `at`. Used when the bank stated none. */
+/** "Set current balance" (for a credit card: its available limit) as of `at`. Appends an audit_log entry. */
 export async function setUserBalance(accountKey: string, balancePaise: number, at = Date.now()): Promise<void> {
   if (!Number.isInteger(balancePaise)) throw new Error('Balance must be a whole number of paise');
-  await requireAccount(accountKey);
-  await write(
-    (d) =>
-      d.runAsync(
-        `INSERT INTO account_state (key, user_balance_paise, user_balance_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET user_balance_paise = excluded.user_balance_paise, user_balance_at = excluded.user_balance_at`,
-        accountKey,
-        balancePaise,
-        at,
-      ),
-    { transaction: false },
+  const acc = await requireAccount(accountKey);
+  const prevRow = await db().getFirstAsync<{ user_balance_paise: number | null }>(
+    'SELECT user_balance_paise FROM account_state WHERE key = ?',
+    accountKey,
   );
-  emit('money');
+  const balList = await accountBalances(at);
+  const curBal = balList.find((b) => b.accountKey === accountKey);
+  const beforePaise = prevRow?.user_balance_paise ?? (acc.kind === 'credit_card' ? curBal?.availableLimitPaise : curBal?.balancePaise) ?? null;
+  const hadAnchor = prevRow?.user_balance_paise != null || curBal?.source === 'bank' || curBal?.source === 'user';
+  await write(async (d) => {
+    await d.runAsync(
+      `INSERT INTO account_state (key, user_balance_paise, user_balance_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET user_balance_paise = excluded.user_balance_paise, user_balance_at = excluded.user_balance_at`,
+      accountKey,
+      balancePaise,
+      at,
+    );
+    await appendAuditTx(d, {
+      kind: hadAnchor ? 'balance_update' : 'balance_set',
+      accountKey,
+      label: acc.kind === 'credit_card' ? 'Available limit set by you' : hadAnchor ? 'Balance updated by you' : 'Balance set by you',
+      beforePaise,
+      afterPaise: balancePaise,
+      createdAt: at,
+    });
+  });
+  emit('money', 'activity');
 }
 
 export async function clearUserBalance(accountKey: string): Promise<void> {
-  await write(
-    (d) => d.runAsync('UPDATE account_state SET user_balance_paise = NULL, user_balance_at = NULL WHERE key = ?', accountKey),
-    { transaction: false },
+  const prevRow = await db().getFirstAsync<{ user_balance_paise: number | null }>(
+    'SELECT user_balance_paise FROM account_state WHERE key = ?',
+    accountKey,
   );
-  emit('money');
+  await write(async (d) => {
+    await d.runAsync('UPDATE account_state SET user_balance_paise = NULL, user_balance_at = NULL WHERE key = ?', accountKey);
+    if (prevRow?.user_balance_paise != null) {
+      await appendAuditTx(d, {
+        kind: 'balance_clear',
+        accountKey,
+        label: 'Balance cleared by you',
+        beforePaise: prevRow.user_balance_paise,
+        afterPaise: null,
+      });
+    }
+  });
+  emit('money', 'activity');
 }
 
 /** Links a debit card to a bank account of the same issuer, or unlinks it (null). Overrides the auto-link. */

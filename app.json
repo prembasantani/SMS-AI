@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "SMS AI",
+    "name": "Pawket",
     "slug": "sms-ai",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -41,8 +41,8 @@
     },
     "web": {
       "favicon": "./assets/favicon.png",
-      "name": "SMS AI",
-      "shortName": "SMS AI",
+      "name": "Pawket",
+      "shortName": "Pawket",
       "backgroundColor": "#0F3B2E"
     },
     "plugins": [

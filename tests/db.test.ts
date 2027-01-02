@@ -295,7 +295,7 @@ describe('parser report', () => {
       m('+919812345678', 'My account 1234567890 has Rs 500', T0 + 2000),
     ]);
     const report = await repo.buildParserReport(T0 + DAY);
-    expect(report).toMatch(/^SMS AI parser report/);
+    expect(report).toMatch(/^Pawket parser report/);
     expect(report).toContain('VM-MHURBN');
     expect(report).toContain('Rs 750.00');
     expect(report).toContain('##########1290');

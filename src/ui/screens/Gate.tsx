@@ -54,7 +54,7 @@ export function RestrictedSteps({ retryLabel = 'Retry' }: { retryLabel?: string 
     <Steps
       testID="restricted-help"
       steps={[
-        { text: 'Open App info for SMS AI.', action: <Button title="Open App info" icon="open-outline" compact variant="tonal" onPress={() => void openAppDetails()} testID="restricted-open-app-info" /> },
+        { text: 'Open App info for Pawket.', action: <Button title="Open App info" icon="open-outline" compact variant="tonal" onPress={() => void openAppDetails()} testID="restricted-open-app-info" /> },
         { text: 'Tap ⋮ at the top right, then “Allow restricted settings”. Confirm with your PIN or fingerprint.' },
         { text: `Come back here and tap ${retryLabel}.` },
       ]}
@@ -163,7 +163,7 @@ export function PermissionGate({ onDone }: { onDone: () => void }) {
             <Steps
               testID="gate-sms-restricted"
               steps={[
-                { text: 'Open App info for SMS AI (button below).' },
+                { text: 'Open App info for Pawket (button below).' },
                 { text: 'Tap ⋮ at the top right, then “Allow restricted settings”. Confirm with your PIN or fingerprint.' },
                 { text: 'Open Permissions > SMS and choose Allow, then come back.' },
               ]}
@@ -175,7 +175,7 @@ export function PermissionGate({ onDone }: { onDone: () => void }) {
             steps={[
               { text: 'Open settings (button below).' },
               { text: 'Tap Permissions > SMS and choose Allow.' },
-              { text: 'Come back. SMS AI continues by itself.' },
+              { text: 'Come back. Pawket continues by itself.' },
             ]}
           />
         )}
@@ -194,8 +194,8 @@ export function PermissionGate({ onDone }: { onDone: () => void }) {
   return (
     <GateScreen
       icon="shield-checkmark-outline"
-      title="One more step to make SMS AI your SMS app"
-      body="Android blocked the “default SMS app” prompt. As the default app, SMS AI can receive new messages first, send and delete. Reading your SMS already works."
+      title="One more step to make Pawket your SMS app"
+      body="Android blocked the “default SMS app” prompt. As the default app, Pawket can receive new messages first, send and delete. Reading your SMS already works."
       testID="gate-restricted"
     >
       <RestrictedSteps />

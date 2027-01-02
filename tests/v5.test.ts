@@ -102,7 +102,7 @@ describe('v5 B1 & B2: generic data-driven balances and section totals', () => {
     const portA = computePortfolioSummary(inputsA);
     const secA = computeSectionTotals(inputsA);
     expect(portA).toMatchObject({ totalAssetsPaise: 1500_00, totalLiabilitiesPaise: 1200_00, netWorthPaise: 300_00, accountsWithoutBalance: 0, estimatedAccountCount: 2 });
-    expect(secA).toEqual({ bankPaise: 1500_00, cardNetOwedPaise: 1200_00, loanOwedPaise: null, walletPaise: null });
+    expect(secA).toEqual({ bankPaise: 1500_00, cardOwedPaise: 1200_00, cardExcessPaise: 0, cardNetOwedPaise: 1200_00, loanOwedPaise: null, walletPaise: null });
 
     // Independent dataset B in a fresh DB yields totally different amounts
     await freshDb();
@@ -146,13 +146,15 @@ describe('v5 B1 & B2: generic data-driven balances and section totals', () => {
       { kind: 'loan' as const, balancePaise: 25_000_00 },
     ];
     expect(computePortfolioSummary(items)).toMatchObject({
-      totalAssetsPaise: 5_000_00, // only excess credit, NOT 80k or 105k limits
-      totalLiabilitiesPaise: 45_000_00, // 20k card owed + 25k loan owed
-      netWorthPaise: -40_000_00,
+      totalAssetsPaise: 0, // credit card limits and excess credit are never assets
+      totalLiabilitiesPaise: 45_000_00, // 20k card owed + 25k loan owed (excess never nets debt)
+      netWorthPaise: -45_000_00,
     });
     expect(computeSectionTotals(items)).toEqual({
       bankPaise: null,
-      cardNetOwedPaise: 15_000_00, // +20k owed - 5k excess
+      cardOwedPaise: 20_000_00,
+      cardExcessPaise: 5_000_00,
+      cardNetOwedPaise: 20_000_00,
       loanOwedPaise: 25_000_00,
       walletPaise: null,
     });

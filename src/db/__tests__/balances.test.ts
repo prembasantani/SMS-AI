@@ -157,7 +157,7 @@ describe('computeBalance', () => {
 });
 
 describe('computePortfolioSummary', () => {
-  it('computes assets, liabilities, net worth including excess credit, loans, and negative bank estimates', () => {
+  it('computes assets, liabilities, and net worth keeping card limits and excess credit out of assets', () => {
     const s = computePortfolioSummary([
       { kind: 'bank', balancePaise: 50_000_00 },
       { kind: 'bank', balancePaise: -2_000_00 }, // negative estimate surfaced honestly
@@ -168,13 +168,13 @@ describe('computePortfolioSummary', () => {
       { kind: 'loan', balancePaise: 10_000_00 },
       { kind: 'wallet', balancePaise: null }, // missing anchor
     ]);
-    // Assets: 50000 - 2000 + 1500 + 3000 = 52500
-    // Liabilities: 15000 + 10000 = 25000
-    // Net: 27500
+    // Assets: 50000 - 2000 + 1500 = 49500 (card limits and excess credit excluded!)
+    // Liabilities: 15000 + 10000 = 25000 (excess credit never nets another card's debt!)
+    // Net: 24500
     expect(s).toEqual({
-      totalAssetsPaise: 52_500_00,
+      totalAssetsPaise: 49_500_00,
       totalLiabilitiesPaise: 25_000_00,
-      netWorthPaise: 27_500_00,
+      netWorthPaise: 24_500_00,
       accountsWithoutBalance: 1,
       estimatedAccountCount: 0,
     });

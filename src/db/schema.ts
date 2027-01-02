@@ -259,4 +259,21 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE messages ADD COLUMN delivery_status TEXT;
   `,
+  `
+  CREATE TABLE audit_log (
+    id TEXT PRIMARY KEY NOT NULL,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    account_key TEXT,
+    txn_id TEXT,
+    label TEXT NOT NULL,
+    before_text TEXT,
+    after_text TEXT,
+    before_paise INTEGER,
+    after_paise INTEGER,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_audit_account_time ON audit_log(account_key, created_at DESC);
+  CREATE INDEX idx_audit_time ON audit_log(created_at DESC);
+  `,
 ];

@@ -16,7 +16,7 @@ import { CashScreen } from './screens/Cash';
 import { ComposeScreen } from './screens/Compose';
 import { MessagesScreen } from './screens/Messages';
 import { MoneyScreen } from './screens/Money';
-import { CategoryScreen, NeedsReviewScreen, StatementScreen } from './screens/MoneyDetail';
+import { ActivityScreen, CategoryScreen, NeedsReviewScreen, StatementScreen } from './screens/MoneyDetail';
 import { RemindersScreen } from './screens/Reminders';
 import { SearchScreen } from './screens/Search';
 import { SettingsScreen } from './screens/Settings';
@@ -145,6 +145,7 @@ export function RootNavigator() {
       <Stack.Screen name="Compose" component={ComposeScreen} options={{ title: 'New message', animation: reduceMotion ? 'none' : 'fade_from_bottom' }} />
       <Stack.Screen name="Search" component={SearchScreen} options={{ headerShown: false, animation: reduceMotion ? 'none' : 'fade' }} />
       <Stack.Screen name="Statement" component={StatementScreen} options={{ title: 'Statement' }} />
+      <Stack.Screen name="Activity" component={ActivityScreen} options={{ title: 'Activity & edit history' }} />
       <Stack.Screen name="Analytics" component={AnalyticsScreen} options={{ title: 'Spend Analytics' }} />
       <Stack.Screen name="Category" component={CategoryScreen} options={{ title: '' }} />
       <Stack.Screen name="NeedsReview" component={NeedsReviewScreen} options={{ title: 'Unassigned' }} />

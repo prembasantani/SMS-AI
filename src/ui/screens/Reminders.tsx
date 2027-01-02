@@ -202,7 +202,15 @@ export function RemindersScreen() {
   const split = useMemo(() => splitReminders(rows ?? []), [rows]);
   const list = split[segment];
   const gate = useEntranceGate(segment);
-  const onOpen = React.useCallback((r: ReminderRow) => r.thread_key && nav.navigate('Thread', { key: r.thread_key }), [nav]);
+  const onOpen = React.useCallback(
+    (r: ReminderRow) =>
+      r.thread_key &&
+      nav.navigate('Thread', {
+        key: r.thread_key,
+        highlightMessageId: r.message_id ?? undefined,
+      }),
+    [nav],
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-reminders">

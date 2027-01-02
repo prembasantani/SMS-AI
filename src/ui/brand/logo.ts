@@ -1,5 +1,5 @@
 /**
- * SMS AI logo geometry: the single source of truth for the in-app <Logo/> and for tools/brand/build.ts,
+ * Pawket logo geometry: the single source of truth for the in-app <Logo/> and for tools/brand/build.ts,
  * which renders the icon, adaptive icon, splash and notification PNGs from these paths.
  *
  * The mark is a message bubble whose ruled lines form the rupee sign: the two bars of ₹ run across the
@@ -47,7 +47,41 @@ export const SPLASH_MARK_DP = (SPLASH_IMAGE_WIDTH * SPLASH_MARK_PX) / SPLASH_CAN
 export const OPTICAL_OFFSET_UNITS = 1.5;
 
 export const TAGLINE = 'ON-DEVICE · OFFLINE · PRIVATE';
-export const APP_NAME = 'SMS AI';
+export const APP_NAME = 'Pawket';
+
+function relLum(hex: string): number {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return 1;
+  const ch = [0, 2, 4].map((i) => {
+    const v = parseInt(full.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+export function logoContrast(fg: string, bg: string): number {
+  const a = relLum(fg);
+  const b = relLum(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+/**
+ * Guarantees the rupee glyph always achieves at least 4.5:1 contrast against the bubble fill
+ * (e.g. light paper on dark green, dark forest ink on light paper) and keeps the dot ring distinct.
+ */
+export function resolveMarkColors(c: MarkColors): MarkColors {
+  let glyph = c.glyph;
+  if (logoContrast(glyph, c.bubble) < 4.5) {
+    const candidates = [BRAND.ink, BRAND.paper, '#000000', '#FFFFFF'];
+    glyph = candidates.reduce((best, cur) => (logoContrast(cur, c.bubble) > logoContrast(best, c.bubble) ? cur : best));
+  }
+  let ring = c.ring;
+  if (logoContrast(ring, c.dot) < 1.8) {
+    ring = logoContrast(BRAND.ink, c.dot) >= logoContrast(BRAND.paper, c.dot) ? BRAND.ink : BRAND.paper;
+  }
+  return { ...c, glyph, ring };
+}
 
 export interface MarkColors {
   bubble: string;

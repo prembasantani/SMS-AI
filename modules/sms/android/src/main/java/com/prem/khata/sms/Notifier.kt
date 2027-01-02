@@ -46,7 +46,7 @@ object Notifier {
       listOf(
         ch(CH_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH, "New SMS"),
         ch(CH_OTP, "One-time codes", NotificationManager.IMPORTANCE_HIGH, "OTP messages with Copy and Delete"),
-        ch(CH_MMS, "Picture messages (MMS)", NotificationManager.IMPORTANCE_DEFAULT, "MMS that SMS AI cannot show"),
+        ch(CH_MMS, "Picture messages (MMS)", NotificationManager.IMPORTANCE_DEFAULT, "MMS that Pawket cannot show"),
         ch(CH_ALERTS, "Send failures", NotificationManager.IMPORTANCE_HIGH, "Messages that could not be sent"),
         ch(CH_REMINDERS, "Reminders and budgets", NotificationManager.IMPORTANCE_DEFAULT, "Bills, EMIs and spend limits"),
       )
@@ -235,7 +235,7 @@ object Notifier {
 
   fun showMms(context: Context, from: String?) {
     val who = from?.let { Addresses.contactName(context, it) ?: it } ?: "someone"
-    val text = "Picture message (MMS) from $who. SMS AI cannot download MMS. " +
+    val text = "Picture message (MMS) from $who. Pawket cannot download MMS. " +
       "To see it, make Google Messages the default SMS app for a moment, then switch back."
     val n = NotificationCompat.Builder(context, CH_MMS)
       .setSmallIcon(smallIcon())
@@ -255,7 +255,7 @@ object Notifier {
     val n = NotificationCompat.Builder(context, CH_ALERTS)
       .setSmallIcon(smallIcon())
       .setContentTitle("Message not sent")
-      .setContentText("To $name. Open SMS AI to retry.")
+      .setContentText("To $name. Open Pawket to retry.")
       .setCategory(NotificationCompat.CATEGORY_ERROR)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)

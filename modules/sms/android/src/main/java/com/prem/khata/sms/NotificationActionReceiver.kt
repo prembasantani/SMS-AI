@@ -42,7 +42,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (messageId <= 0) return
         val n = SmsStore.delete(app, listOf(messageId))
         if (n == 0 && !SmsStore.isDefault(app)) {
-          Toast.makeText(app, "SMS AI is not the default SMS app, cannot delete", Toast.LENGTH_LONG).show()
+          Toast.makeText(app, "Pawket is not the default SMS app, cannot delete", Toast.LENGTH_LONG).show()
           return
         }
         Notifier.cancelOtp(app, messageId)

@@ -151,15 +151,15 @@ jobs:
         run: |
           TAG="v$(node -p "require('./app.json').expo.version")-build${GITHUB_RUN_NUMBER}"
           cat > notes.md <<EOF
-          SMS AI ${KHATA_VERSION_NAME}
+          Pawket ${KHATA_VERSION_NAME}
 
           - versionCode: ${KHATA_VERSION_CODE}
           - commit: ${GITHUB_SHA}
           - SHA-256: $(cut -d' ' -f1 "build-output/${APK_NAME}.sha256")
 
           Install or update with Obtainium (recommended, see the README), or download **${APK_NAME}** on
-          the phone and open it. It updates an existing SMS AI or Khata install (same app, same signing
-          key). See the README for first-time setup.
+          the phone and open it. It updates an existing Pawket, SMS AI or Khata install (same package
+          \`com.prem.khata\`, same signing key). See the README for first-time setup.
           EOF
           gh release create "$TAG" "build-output/$APK_NAME" "build-output/$APK_NAME.sha256" \
-            --title "SMS AI ${KHATA_VERSION_NAME}" --notes-file notes.md --target "$GITHUB_SHA" --latest
+            --title "Pawket ${KHATA_VERSION_NAME}" --notes-file notes.md --target "$GITHUB_SHA" --latest

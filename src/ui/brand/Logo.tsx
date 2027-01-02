@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 import Svg, { Circle, G, Path } from 'react-native-svg';
 
 import { useTheme } from '../theme';
-import { APP_NAME, BRAND, BUBBLE_PATH, DOT, RUPEE_BARS, RUPEE_BOWL, RUPEE_STROKE } from './logo';
+import { APP_NAME, BRAND, BUBBLE_PATH, DOT, resolveMarkColors, RUPEE_BARS, RUPEE_BOWL, RUPEE_STROKE } from './logo';
 
 export interface MarkProps {
   size: number;
@@ -14,12 +14,13 @@ export interface MarkProps {
   ring?: string;
 }
 
-/** The SMS AI mark: a message bubble whose ruled lines form ₹, with a marigold signal dot. */
+/** The Pawket mark: a message bubble whose ruled lines form ₹, with a marigold signal dot. */
 export const Mark = memo(function Mark({ size, bubble = BRAND.paper, glyph = BRAND.ink, dot = BRAND.marigold, ring = BRAND.ink }: MarkProps) {
+  const safe = resolveMarkColors({ bubble, glyph, dot: dot ?? BRAND.marigold, ring });
   return (
     <Svg width={size} height={size} viewBox="0 0 100 100" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <Path d={BUBBLE_PATH} fill={bubble} />
-      <G stroke={glyph} strokeWidth={RUPEE_STROKE} strokeLinecap="round" strokeLinejoin="round" fill="none">
+      <Path d={BUBBLE_PATH} fill={safe.bubble} />
+      <G stroke={safe.glyph} strokeWidth={RUPEE_STROKE} strokeLinecap="round" strokeLinejoin="round" fill="none">
         {RUPEE_BARS.map((d) => (
           <Path key={d} d={d} />
         ))}
@@ -27,7 +28,7 @@ export const Mark = memo(function Mark({ size, bubble = BRAND.paper, glyph = BRA
       </G>
       {dot ? (
         <>
-          <Circle cx={DOT.cx} cy={DOT.cy} r={DOT.r + DOT.ring} fill={ring} />
+          <Circle cx={DOT.cx} cy={DOT.cy} r={DOT.r + DOT.ring} fill={safe.ring} />
           <Circle cx={DOT.cx} cy={DOT.cy} r={DOT.r} fill={dot} />
         </>
       ) : null}
@@ -37,10 +38,11 @@ export const Mark = memo(function Mark({ size, bubble = BRAND.paper, glyph = BRA
 
 /** Just the dot, drawn on the same 100-unit grid so it can be layered and animated over a dot-less Mark. */
 export const MarkDot = memo(function MarkDot({ size, dot = BRAND.marigold, ring = BRAND.ink }: { size: number; dot?: string; ring?: string }) {
+  const safe = resolveMarkColors({ bubble: BRAND.paper, glyph: BRAND.ink, dot, ring });
   return (
     <Svg width={size} height={size} viewBox="0 0 100 100" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <Circle cx={DOT.cx} cy={DOT.cy} r={DOT.r + DOT.ring} fill={ring} />
-      <Circle cx={DOT.cx} cy={DOT.cy} r={DOT.r} fill={dot} />
+      <Circle cx={DOT.cx} cy={DOT.cy} r={DOT.r + DOT.ring} fill={safe.ring} />
+      <Circle cx={DOT.cx} cy={DOT.cy} r={DOT.r} fill={safe.dot} />
     </Svg>
   );
 });

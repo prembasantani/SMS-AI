@@ -1,9 +1,8 @@
 /**
  * Animated splash. Its first frame is the system splash (same background, the dot-less mark at the same
- * size and place), so hiding the system splash on layout shows no jump. Then, in about 1.2 s:
- * the marigold dot pops in like a new message, the mark lifts, "SMS AI" rises in and the tech labels follow
- * one by one. Animal themes add their mascot peeking over the bubble. Tap to skip. With Reduce motion the
- * final frame shows at once and fades out.
+ * size and place), so hiding the system splash on layout shows no jump. The intro finishes naturally when
+ * the springs settle, holds briefly (~300 ms) so the cat visibly rests on the bubble, then fades out
+ * (~1.5–1.7 s total). Tap to skip. With Reduce motion the final frame shows at once and fades out.
  */
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -54,23 +53,31 @@ export function Splash({ ready, onLayout, onDone }: { ready: boolean; onLayout?:
       return () => clearTimeout(t);
     }
     const spring = (v: Animated.Value, extra: Partial<Animated.SpringAnimationConfig> = {}) =>
-      Animated.spring(v, { toValue: 1, useNativeDriver: NATIVE, damping: 12, stiffness: 190, mass: 0.8, restDisplacementThreshold: 0.01, restSpeedThreshold: 0.05, ...extra });
+      Animated.spring(v, { toValue: 1, useNativeDriver: NATIVE, damping: 14, stiffness: 200, mass: 0.8, restDisplacementThreshold: 0.01, restSpeedThreshold: 0.05, ...extra });
     const fade = (v: Animated.Value, duration: number) => Animated.timing(v, { toValue: 1, duration, easing: Easing.out(Easing.cubic), useNativeDriver: NATIVE });
     const at = (ms: number, a: Animated.CompositeAnimation) => Animated.sequence([Animated.delay(ms), a]);
-    // Every step is placed on one timeline so a slow-settling spring never holds up the next one:
-    // 0.08 s dot pops · 0.30 s mark lifts · 0.40 s name · 0.50 s cat · 0.62-0.84 s labels · ~1.2 s done
+    // 0.08 s dot pops · 0.28 s mark lifts · 0.38 s name · 0.48 s cat · 0.60–0.82 s labels -> wait for natural finish + 300 ms hold (~1.5–1.7 s total)
     const anim = Animated.parallel([
-      at(80, spring(dot, { damping: 9, stiffness: 280 })),
-      at(300, spring(lift, { damping: 18, stiffness: 160 })),
-      at(400, fade(name, 300)),
-      at(500, spring(mascot, { damping: 11, stiffness: 170 })),
-      at(620, Animated.stagger(110, labels.map((l) => fade(l, 220)))),
+      at(80, spring(dot, { damping: 11, stiffness: 280 })),
+      at(280, spring(lift, { damping: 18, stiffness: 170 })),
+      at(380, fade(name, 280)),
+      at(480, spring(mascot, { damping: 12, stiffness: 175 })),
+      at(600, Animated.stagger(100, labels.map((l) => fade(l, 200)))),
     ]);
-    anim.start();
-    const t = setTimeout(finishIntro, 1250);
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleFinish = (delayMs: number) => {
+      if (holdTimer || introDone.current) return;
+      holdTimer = setTimeout(finishIntro, delayMs);
+    };
+    anim.start(({ finished }) => {
+      if (finished) scheduleFinish(300);
+    });
+    // Safety cap only in case a custom OS animation scale stalls spring settlement.
+    const cap = setTimeout(() => scheduleFinish(0), 2200);
     return () => {
       anim.stop();
-      clearTimeout(t);
+      clearTimeout(cap);
+      if (holdTimer) clearTimeout(holdTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

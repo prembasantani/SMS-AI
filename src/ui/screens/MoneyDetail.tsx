@@ -2,11 +2,21 @@ import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLive } from '../../db/events';
-import { CASH_ACCOUNT_KEY, computeMonthBalances, isIncome, isSpend, monthRange } from '../../db/ledger';
-import { accountAllTxns, categoryTxns, getAccount, listAccounts, statement, statementBetween, toLedger } from '../../db/repo';
+import { CASH_ACCOUNT_KEY, computeMonthBalances, computeMonthNet, isIncome, isSpend, monthRange } from '../../db/ledger';
+import {
+  accountAllTxns,
+  categoryTxns,
+  getAccount,
+  listAccounts,
+  listAuditForAccount,
+  statement,
+  statementBetween,
+  toLedger,
+  type AuditRow,
+} from '../../db/repo';
 import { AccountCard, debitCardTitle, displayAccountIssuer } from '../AccountCard';
 import { BalanceSheet, ClubAccountsSheet, RenameAccountSheet } from '../AccountSheets';
-import { Button, categoryOf, CategoryIcon, Empty, IconButton, Notice, SectionTitle, useCardStyle } from '../components';
+import { Button, categoryOf, CategoryIcon, Empty, IconButton, Ionicons, Notice, SectionTitle, useCardStyle } from '../components';
 import { accountBalances, isAutoMatched, unassigned, type AccountRowV2, type TxnRowV2 } from '../data';
 import { formatPaise, monthLabel, stamp } from '../format';
 import { EnterView, useEntranceGate } from '../motion';
@@ -155,6 +165,10 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
 
   const lastClosingNote =
     monthBal?.openingPaise != null && monthBal.lastActivityAt != null ? `from ${monthLabel(monthBal.lastActivityAt)}` : null;
+  const monthNet = useMemo(
+    () => computeMonthNet(monthBal?.openingPaise, monthBal?.closingPaise, monthStats.spent, monthStats.received),
+    [monthBal?.openingPaise, monthBal?.closingPaise, monthStats.spent, monthStats.received],
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-statement">
@@ -187,9 +201,35 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
                     testID="statement-rename-account"
                   />
                 </View>
+                <Pressable
+                  onPress={() => navigation.navigate('Activity', { accountKey })}
+                  accessibilityRole="button"
+                  accessibilityLabel="View activity and edit history"
+                  testID="statement-activity-link"
+                  style={[styles.activityLink, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                >
+                  <Ionicons name="time-outline" size={18} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }}>Activity & edit history</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                </Pressable>
               </>
             ) : null}
-            {isCash ? <Notice icon="information-circle-outline" text="Cash is entered by you only. Bank SMS never change it. ATM withdrawals show under the bank account." /> : null}
+            {isCash ? (
+              <>
+                <Notice icon="information-circle-outline" text="Cash is entered by you only. Bank SMS never change it. ATM withdrawals show under the bank account." />
+                <Pressable
+                  onPress={() => navigation.navigate('Activity', { accountKey: CASH_ACCOUNT_KEY })}
+                  accessibilityRole="button"
+                  accessibilityLabel="View cash activity and edit history"
+                  testID="statement-activity-link"
+                  style={[styles.activityLink, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                >
+                  <Ionicons name="time-outline" size={18} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', flex: 1, marginLeft: 8 }}>Activity & edit history</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                </Pressable>
+              </>
+            ) : null}
             <MonthSwitcher
               offset={offset}
               setOffset={(n) => {
@@ -219,43 +259,67 @@ export function StatementScreen({ route, navigation }: RootProps<'Statement'>) {
                   <Text style={[fonts.heading, { color: colors.text, fontSize: 16, marginTop: 2, letterSpacing: 0 }]}>{totalCount}</Text>
                 </View>
               </View>
+              <View style={[styles.balRow, { borderTopColor: colors.border }]}>
+                <Text style={{ color: colors.textMuted, fontSize: 12, fontWeight: '600', flex: 1 }}>Net this month</Text>
+                <Text
+                  style={[
+                    fonts.heading,
+                    { color: monthNet.netPaise > 0 ? colors.success : monthNet.netPaise < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0 },
+                  ]}
+                  testID="statement-net"
+                >
+                  {formatPaise(monthNet.netPaise, { sign: monthNet.netPaise > 0, decimals: false })}
+                </Text>
+              </View>
               {monthBal && (monthBal.openingPaise != null || monthBal.closingPaise != null) ? (
-                <View style={[styles.balRow, { borderTopColor: colors.border }]}>
-                  {totalCount === 0 ? (
-                    <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}>
-                      <Text style={{ color: colors.textMuted, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                        Last closing{lastClosingNote ? ` · ${lastClosingNote}` : ''}
-                      </Text>
-                      <Text
-                        style={[fonts.heading, { color: (monthBal.openingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0 }]}
-                        testID="statement-last-closing"
-                      >
-                        {formatPaise(monthBal.openingPaise ?? 0)}
-                      </Text>
-                    </View>
-                  ) : (
-                    <>
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ color: colors.textMuted, fontSize: 11 }}>Opening</Text>
+                <>
+                  <View style={[styles.balRow, { borderTopColor: colors.border }]}>
+                    {totalCount === 0 ? (
+                      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}>
+                        <Text style={{ color: colors.textMuted, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                          Last closing{lastClosingNote ? ` · ${lastClosingNote}` : ''}
+                        </Text>
                         <Text
-                          style={[fonts.heading, { color: (monthBal.openingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0, marginTop: 1 }]}
-                          testID="statement-opening"
+                          style={[fonts.heading, { color: (monthBal.openingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0 }]}
+                          testID="statement-last-closing"
                         >
                           {formatPaise(monthBal.openingPaise ?? 0)}
                         </Text>
                       </View>
-                      <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                        <Text style={{ color: colors.textMuted, fontSize: 11 }}>Closing</Text>
-                        <Text
-                          style={[fonts.heading, { color: (monthBal.closingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0, marginTop: 1 }]}
-                          testID="statement-closing"
-                        >
-                          {formatPaise(monthBal.closingPaise ?? 0)}
-                        </Text>
-                      </View>
-                    </>
-                  )}
-                </View>
+                    ) : (
+                      <>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ color: colors.textMuted, fontSize: 11 }}>Opening</Text>
+                          <Text
+                            style={[fonts.heading, { color: (monthBal.openingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0, marginTop: 1 }]}
+                            testID="statement-opening"
+                          >
+                            {formatPaise(monthBal.openingPaise ?? 0)}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                          <Text style={{ color: colors.textMuted, fontSize: 11 }}>Closing</Text>
+                          <Text
+                            style={[fonts.heading, { color: (monthBal.closingPaise ?? 0) < 0 ? colors.danger : colors.text, fontSize: 14, letterSpacing: 0, marginTop: 1 }]}
+                            testID="statement-closing"
+                          >
+                            {formatPaise(monthBal.closingPaise ?? 0)}
+                          </Text>
+                        </View>
+                      </>
+                    )}
+                  </View>
+                  {totalCount > 0 ? (
+                    <Text
+                      style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}
+                      testID={monthNet.reconciled ? 'statement-reconciled' : 'statement-adjustment-note'}
+                    >
+                      {monthNet.reconciled
+                        ? 'Opening + Received − Spent = Closing'
+                        : `Adjustment / other movement: ${formatPaise(monthNet.adjustmentPaise ?? 0, { sign: (monthNet.adjustmentPaise ?? 0) > 0 })} (transfers, ATM or balance edits)`}
+                    </Text>
+                  ) : null}
+                </>
               ) : null}
             </View>
             {totalCount > 0 ? (
@@ -356,11 +420,75 @@ export function NeedsReviewScreen() {
   );
 }
 
+function auditSummary(row: AuditRow): string {
+  if (row.before_paise != null || row.after_paise != null) {
+    const before = row.before_paise != null ? formatPaise(row.before_paise) : 'None';
+    const after = row.after_paise != null ? formatPaise(row.after_paise) : 'Cleared';
+    return `${before} → ${after}`;
+  }
+  if (row.before_text != null || row.after_text != null) {
+    return `${row.before_text ?? 'None'} → ${row.after_text ?? 'None'}`;
+  }
+  return '';
+}
+
+function auditIcon(kind: AuditRow['kind']): 'wallet-outline' | 'pricetag-outline' | 'swap-horizontal-outline' | 'eye-off-outline' | 'cash-outline' {
+  if (kind.startsWith('balance')) return 'wallet-outline';
+  if (kind === 'txn_category') return 'pricetag-outline';
+  if (kind === 'txn_account') return 'swap-horizontal-outline';
+  if (kind === 'txn_excluded') return 'eye-off-outline';
+  return 'cash-outline';
+}
+
+/** Per-account append-only local activity & edit history (never affects balances, budgets or analytics). */
+export function ActivityScreen({ route, navigation }: RootProps<'Activity'>) {
+  const { accountKey } = route.params;
+  const { colors } = useTheme();
+  const isCash = accountKey === CASH_ACCOUNT_KEY;
+  const { data: account } = useLive(() => (isCash ? Promise.resolve(null) : (getAccount(accountKey) as Promise<AccountRowV2 | null>)), [accountKey, isCash], ['money']);
+  const { data: rows } = useLive(() => listAuditForAccount(accountKey, 200), [accountKey], ['activity', 'money']);
+
+  useLayoutEffect(() => {
+    const title = isCash ? 'Cash · Activity' : account ? `${displayAccountIssuer(account)}${account.last ? ` ••${account.last}` : ''} · Activity` : 'Activity & edit history';
+    navigation.setOptions({ title });
+  }, [navigation, isCash, account]);
+
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.bg }} testID="screen-activity">
+      <FlatList
+        data={rows ?? []}
+        keyExtractor={(r) => r.id}
+        ListHeaderComponent={
+          <Notice icon="shield-checkmark-outline" text="Append-only local log of your balance and edit actions. These entries never count as spending, income or transactions." />
+        }
+        renderItem={({ item }) => {
+          const change = auditSummary(item);
+          return (
+            <View style={[styles.row, { backgroundColor: colors.surface, borderBottomColor: colors.border }]} testID={`audit-${item.id}`}>
+              <View style={[styles.auditIconWrap, { backgroundColor: colors.surfaceAlt }]}>
+                <Ionicons name={auditIcon(item.kind)} size={18} color={colors.primary} />
+              </View>
+              <View style={{ flex: 1, marginLeft: 12 }}>
+                <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>{item.label}</Text>
+                {change ? <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700', marginTop: 2 }}>{change}</Text> : null}
+                <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 2 }}>{stamp(item.created_at)}</Text>
+              </View>
+            </View>
+          );
+        }}
+        ListEmptyComponent={<Empty icon="time-outline" title="No edits yet" body="Balance updates and transaction edits you make here will be recorded automatically." />}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11, minHeight: 66, borderBottomWidth: StyleSheet.hairlineWidth },
   auto: { borderWidth: 1, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, marginLeft: 6 },
   monthCard: { marginHorizontal: 12, marginTop: 6, paddingHorizontal: 16, paddingVertical: 12 },
   acctActions: { flexDirection: 'row', gap: 10, marginHorizontal: 12, marginBottom: 8 },
+  activityLink: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
+  auditIconWrap: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   monthStatsRow: { flexDirection: 'row', alignItems: 'center' },
   balRow: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, marginTop: 10, paddingTop: 10 },
 });

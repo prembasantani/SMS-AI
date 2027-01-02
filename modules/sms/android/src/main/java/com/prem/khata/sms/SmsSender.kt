@@ -165,7 +165,7 @@ object SmsSender {
    */
   fun retry(context: Context, messageId: Long): Boolean {
     val app = context.applicationContext
-    if (!SmsStore.isDefault(app)) throw IllegalStateException("SMS AI must be the default SMS app to retry")
+    if (!SmsStore.isDefault(app)) throw IllegalStateException("Pawket must be the default SMS app to retry")
     if (messageId <= 0L) return false
     if (!inFlightRetries.add(messageId)) return false
     try {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** Topics a write can touch; screens re-query when a topic they read changes. */
-export type Topic = 'messages' | 'money' | 'reminders' | 'budgets' | 'settings' | 'blocked' | 'sync';
+export type Topic = 'messages' | 'money' | 'reminders' | 'budgets' | 'settings' | 'blocked' | 'sync' | 'activity';
 
 type Listener = (topics: Set<Topic>) => void;
 const listeners = new Set<Listener>();

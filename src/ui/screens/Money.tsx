@@ -123,14 +123,15 @@ export function MoneyScreen() {
         </Text>
       );
     }
-    if (kind === 'credit_card' && sectionTotals.cardNetOwedPaise != null) {
-      const v = sectionTotals.cardNetOwedPaise;
+    if (kind === 'credit_card' && sectionTotals.cardOwedPaise != null) {
+      const owed = sectionTotals.cardOwedPaise;
+      const excess = sectionTotals.cardExcessPaise;
       return (
         <Text
-          style={[fonts.heading, { color: v > 0 ? colors.danger : v < 0 ? colors.success : colors.text, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]}
+          style={[fonts.heading, { color: owed > 0 ? colors.danger : excess > 0 ? colors.success : colors.text, fontSize: 13, letterSpacing: 0, marginTop: 14, marginRight: 8 }]}
           testID="section-total-credit_card"
         >
-          {v > 0 ? `−${formatPaise(v, { decimals: false })}` : v < 0 ? `+${formatPaise(-v, { decimals: false })}` : formatPaise(0, { decimals: false })}
+          {owed > 0 ? `−${formatPaise(owed, { decimals: false })}` : excess > 0 ? `+${formatPaise(excess, { decimals: false })}` : formatPaise(0, { decimals: false })}
         </Text>
       );
     }

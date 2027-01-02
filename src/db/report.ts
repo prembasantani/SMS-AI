@@ -73,7 +73,7 @@ export async function buildParserReport(now = Date.now()): Promise<string> {
     await new Promise<void>((res) => setTimeout(res, 0));
   }
   const head = [
-    'SMS AI parser report',
+    'Pawket parser report',
     `Created ${day(now)} · ${entries.length} messages (of ${scanned} checked)`,
     'Digits are replaced by #, except amounts and the last 4 digits of account and card numbers.',
     'Person names are replaced by NAME. Messages from phone numbers are never included.',

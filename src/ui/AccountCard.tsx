@@ -92,24 +92,34 @@ export function AccountCard({
   const issuerDisplay = displayAccountIssuer(a);
   const merged = a.mergedSources ?? [];
   const spent = balance?.spentThisMonthPaise ?? 0;
-  const amount = isCard ? balance?.availableLimitPaise ?? a.avail_limit_paise : balance?.balancePaise ?? null;
+  const amount = isCard ? null : balance?.balancePaise ?? null;
+  const availableLimit = isCard ? balance?.availableLimitPaise ?? a.avail_limit_paise : null;
   const isNegative = !isCard && amount != null && amount < 0;
   const excess = isCard ? (balance?.excessCreditPaise ?? (balance?.outstandingPaise != null && balance.outstandingPaise < 0 ? -balance.outstandingPaise : 0)) : 0;
   const outstanding = isCard ? balance?.outstandingPaise ?? null : null;
-  const hasCardNumber = isCard && (amount != null || outstanding != null);
   const derivedTxns = balance?.source === 'txns' || !!balance?.derivedFromTxns;
   const source = isCard
-    ? amount != null
-      ? `available · ${balance?.estimated ? '≈ estimated' : 'as per bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
-      : outstanding != null
+    ? outstanding != null
+      ? derivedTxns
         ? balanceSource(balance)
+        : `as per ${balance?.source === 'user' ? 'your limit entry' : 'bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
+      : availableLimit != null
+        ? `limit ${balance?.estimated ? '≈ estimated' : 'as per bank SMS'}${(balance?.anchorAt ?? a.limit_at) != null ? ` · ${dayMonth((balance?.anchorAt ?? a.limit_at)!)}` : ''}`
         : null
     : balanceSource(balance);
   const amountColor = isLoan ? colors.danger : isNegative ? colors.danger : colors.text;
   const label = [
     `${issuerDisplay} ${kindLabel(a.kind, a.key)}${a.last ? ` ending ${a.last}` : ''}.`,
-    amount != null ? `${isCard ? 'Available limit' : isLoan ? 'Balance owed' : 'Balance'} ${formatPaise(amount)}, ${source}.` : !hasCardNumber ? 'No balance yet.' : '',
-    isCard && excess > 0 ? `Excess credit ${formatPaise(excess)}.` : isCard && outstanding != null ? `Outstanding ${formatPaise(outstanding)}.` : '',
+    isCard
+      ? excess > 0
+        ? `Excess credit plus ${formatPaise(excess)}.`
+        : outstanding != null
+          ? `Outstanding owed ${outstanding > 0 ? 'minus ' : ''}${formatPaise(outstanding)}.`
+          : 'Outstanding unknown.'
+      : amount != null
+        ? `${isLoan ? 'Balance owed' : 'Balance'} ${formatPaise(amount)}, ${source}.`
+        : 'No balance yet.',
+    isCard && availableLimit != null ? `Available limit ${formatPaise(availableLimit)}.` : '',
     spent ? `Spent ${formatPaise(spent)} this month.` : '',
   ].join(' ');
 
@@ -117,7 +127,7 @@ export function AccountCard({
     <>
       <View style={styles.top}>
         <IssuerMark a={a} />
-        <View style={{ flex: 1, marginLeft: 12, marginRight: amount != null ? 10 : 0, minWidth: 0 }}>
+        <View style={{ flex: 1, marginLeft: 12, marginRight: amount != null || isCard ? 10 : 0, minWidth: 0 }}>
           <Text style={[fonts.heading, { color: colors.text, fontSize: 15, letterSpacing: 0 }]} numberOfLines={2}>
             {issuerDisplay}
           </Text>
@@ -132,7 +142,29 @@ export function AccountCard({
             ) : null}
           </View>
         </View>
-        {amount != null ? (
+        {isCard ? (
+          excess > 0 ? (
+            <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+              <Text style={[fonts.display, { color: colors.success, fontSize: 18 }]} testID={`excess-${a.key}`}>
+                {derivedTxns ? '≈ ' : ''}+{formatPaise(excess)}
+              </Text>
+              <Text style={{ color: colors.success, fontSize: 10, fontWeight: '700' }}>Excess credit</Text>
+            </View>
+          ) : outstanding != null ? (
+            <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+              <Text style={[fonts.display, { color: outstanding > 0 ? colors.danger : colors.text, fontSize: 18 }]} testID={`balance-${a.key}`}>
+                {derivedTxns ? '≈ ' : ''}
+                {outstanding > 0 ? '−' : ''}
+                {formatPaise(outstanding)}
+              </Text>
+              <Text style={{ color: colors.textMuted, fontSize: 10, fontWeight: '600' }}>Outstanding</Text>
+            </View>
+          ) : (
+            <Text style={{ color: colors.textMuted, fontSize: 12, flexShrink: 0, textAlign: 'right' }} testID={`outstanding-unknown-${a.key}`}>
+              Outstanding{'\n'}unknown
+            </Text>
+          )
+        ) : amount != null ? (
           <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
             <Text style={[fonts.display, { color: amountColor, fontSize: 18 }]} testID={`balance-${a.key}`}>
               {balance?.estimated ? '≈ ' : ''}
@@ -140,18 +172,11 @@ export function AccountCard({
               {formatPaise(amount)}
             </Text>
           </View>
-        ) : isCard && outstanding != null ? (
-          <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-            <Text style={[fonts.display, { color: excess > 0 ? colors.success : outstanding > 0 ? colors.danger : colors.text, fontSize: 18 }]} testID={`balance-${a.key}`}>
-              {derivedTxns ? '≈ ' : ''}
-              {excess > 0 ? `+${formatPaise(excess)}` : `${outstanding > 0 ? '−' : ''}${formatPaise(outstanding)}`}
-            </Text>
-          </View>
-        ) : !hasCardNumber ? (
+        ) : (
           <Text style={{ color: colors.textMuted, fontSize: 12, flexShrink: 0 }} testID={`no-balance-${a.key}`}>
             No balance yet
           </Text>
-        ) : null}
+        )}
       </View>
 
       {source ? (
@@ -170,19 +195,12 @@ export function AccountCard({
         </View>
       ) : null}
 
-      {isCard && excess > 0 ? (
+      {isCard && availableLimit != null ? (
         <View style={[styles.line, { borderTopColor: colors.border }]}>
-          <Text style={{ color: colors.success, fontSize: 13, fontWeight: '600', flex: 1 }}>Excess credit</Text>
-          <Text style={{ color: colors.success, fontSize: 14, fontWeight: '800' }} testID={`excess-${a.key}`}>
-            +{formatPaise(excess)}
-          </Text>
-        </View>
-      ) : isCard && outstanding != null ? (
-        <View style={[styles.line, { borderTopColor: colors.border }]}>
-          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>Outstanding</Text>
-          <Text style={{ color: outstanding > 0 ? colors.danger : colors.text, fontSize: 14, fontWeight: '800' }}>
-            {outstanding > 0 ? '−' : ''}
-            {formatPaise(outstanding)}
+          <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>Available limit</Text>
+          <Text style={{ color: colors.textMuted, fontSize: 13, fontWeight: '700' }} testID={`avail-limit-${a.key}`}>
+            {balance?.estimated ? '≈ ' : ''}
+            {formatPaise(availableLimit)}
           </Text>
         </View>
       ) : null}
@@ -194,7 +212,7 @@ export function AccountCard({
         </View>
       ) : null}
 
-      {amount == null && isCard && onSetBalance ? (
+      {isCard && availableLimit == null && outstanding == null && onSetBalance ? (
         <View style={[styles.line, { borderTopColor: colors.border }]}>
           <Text style={{ color: colors.textMuted, fontSize: 13, flex: 1 }}>
             Spent <Text style={{ color: colors.text, fontWeight: '800' }}>{formatPaise(spent, { decimals: false })}</Text> this month

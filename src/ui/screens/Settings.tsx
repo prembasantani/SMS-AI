@@ -166,7 +166,7 @@ export function SettingsScreen({ navigation }: RootProps<'Settings'>) {
       setRestrictedOpen(false);
     } else {
       setRestrictedOpen(false);
-      if (await confirm('Set the default SMS app in Settings?', 'Android did not show its prompt. You can choose SMS AI under Default apps > SMS app.', 'Open Settings')) {
+      if (await confirm('Set the default SMS app in Settings?', 'Android did not show its prompt. You can choose Pawket under Default apps > SMS app.', 'Open Settings')) {
         await native.openDefaultAppsSettings();
       }
     }
@@ -514,7 +514,7 @@ function PermissionsHelp({ onClose }: { onClose: () => void }) {
                 { text: 'Tap ⋮ at the top right, then “Allow restricted settings”.' },
                 { text: 'Open Permissions and allow SMS, Contacts, Phone and Notifications.' },
               ]
-            : [{ text: 'Open App info (button below).' }, { text: 'Open Permissions and allow SMS, Contacts, Phone and Notifications.' }, { text: 'Come back to SMS AI.' }]
+            : [{ text: 'Open App info (button below).' }, { text: 'Open Permissions and allow SMS, Contacts, Phone and Notifications.' }, { text: 'Come back to Pawket.' }]
         }
       />
       <Text style={{ color: colors.textMuted, fontSize: 12, marginBottom: 10 }}>Contacts show names instead of numbers. Notifications announce new messages and reminders.</Text>
