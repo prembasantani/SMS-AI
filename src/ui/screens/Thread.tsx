@@ -19,7 +19,7 @@ import {
   setBlocked,
   type MessageRow,
 } from '../../db/repo';
-import { syncNow } from '../../db/sync';
+import { recordSent, syncNow } from '../../db/sync';
 import { Avatar, categoryOf, IconButton, Ionicons, Menu, Notice, Sheet, SheetRow } from '../components';
 import { isMine } from '../data';
 import { confirm, errorText, info, toast } from '../dialogs';
@@ -75,7 +75,7 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState<MessageRow | null>(null);
   const [txnId, setTxnId] = useState<string | null>(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(route.params.draft ?? '');
   const [sending, setSending] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [sims, setSims] = useState<SimInfo[]>([]);
@@ -200,8 +200,10 @@ export function ThreadScreen({ route, navigation }: RootProps<'Thread'>) {
     if (!body || sending) return;
     setSending(true);
     try {
-      await native.sendSms(address, body, subId);
+      const row = await native.sendSms(address, body, subId);
       setText('');
+      if (row) await recordSent(row, body);
+      else toast('Sent. Make Pawket the default SMS app to keep sent messages here.');
       void syncNow();
     } catch (e) {
       info('Message not sent', errorText(e));
@@ -526,8 +528,6 @@ const Bubble = memo(function Bubble({
           ) : (
             m.body
           )}
-          {/* reserves room for the time + status icon on the last line */}
-          <Text style={styles.timeSpacer}>{`     ${timeLabel}`}</Text>
         </Text>
         {m.otp || (m.txn_id && m.txn_amount != null) ? (
           <View style={styles.bubbleChips}>
@@ -593,8 +593,7 @@ const styles = StyleSheet.create({
   bubble: { maxWidth: '78%', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8 },
   inShadow: { elevation: 1, shadowOpacity: 0.06, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
   tail: { position: 'absolute', bottom: 0 },
-  timeSpacer: { fontSize: 11, color: 'transparent' },
-  timeRow: { position: 'absolute', right: 10, bottom: 6, flexDirection: 'row', alignItems: 'center' },
+  timeRow: { alignSelf: 'flex-end', marginTop: 2, flexDirection: 'row', alignItems: 'center' },
   timeText: { fontSize: 11 },
   bubbleChips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginBottom: 14, gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 10, minHeight: 36 },

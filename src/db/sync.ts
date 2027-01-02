@@ -341,6 +341,7 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
     if (i % 100 === 99) await yieldToUi();
   }
   const newReminders: NewReminder[] = [];
+  let changed = false;
   const inserted = await write(async (d) => {
     let count = 0;
     const insert = await d.prepareAsync(
@@ -406,6 +407,7 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
     } finally {
       await insert.finalizeAsync();
     }
+    changed = touched.size > 0;
     await refreshThreadsTx([...touched]);
     if (count > 0) await resolveAccountsTx(d);
     return count;
@@ -424,6 +426,8 @@ async function ingest(batch: Incoming[], opts: IngestOptions): Promise<number> {
     }
   }
   if (inserted > 0) emit('messages', 'money', 'reminders', 'budgets');
+  // status or read changes alone also need the screens to refresh
+  else if (changed) emit('messages');
   return inserted;
 }
 
@@ -561,6 +565,14 @@ async function lookupContacts(): Promise<void> {
   if (added > 0) emit('messages');
 }
 
+/** Adds a message the app just sent, so the chat shows it without waiting for the next sync. */
+export async function recordSent(row: { id: string; threadId: string; address: string; date: number; subId: number }, body: string): Promise<void> {
+  await ingest(
+    [{ source: 'device', rawId: row.id, deviceThreadId: row.threadId || null, address: row.address, body, date: row.date, read: true, box: 'outbox', subId: row.subId, deliveryStatus: 'pending' }],
+    { overrides: await listOverrides(), autoNotify: false },
+  );
+}
+
 /**
  * Imports new device SMS. Safe to call often (on app start, on resume, on every received SMS): calls made
  * while a sync runs are folded into one follow-up run.
@@ -572,12 +584,19 @@ export function syncNow(): Promise<void> {
   }
   running = (async () => {
     try {
-      await upgradeParserIfNeeded();
+      // a failed data upgrade must never stop new messages from arriving
+      let upgradeError: string | null = null;
+      try {
+        await upgradeParserIfNeeded();
+      } catch (e) {
+        console.warn('[pawket] upgrade failed', e);
+        upgradeError = e instanceof Error ? e.message : String(e);
+      }
       do {
         again = false;
         await deviceSyncOnce();
       } while (again);
-      setState({ phase: 'idle', error: null, lastSyncAt: Date.now() });
+      setState({ phase: 'idle', error: upgradeError, lastSyncAt: Date.now() });
     } catch (e) {
       console.warn('[pawket] sync failed', e);
       setState({ phase: 'idle', error: e instanceof Error ? e.message : String(e) });

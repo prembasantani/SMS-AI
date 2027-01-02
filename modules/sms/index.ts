@@ -7,9 +7,11 @@ import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
 
 import type {
+  Contact,
   DefaultSmsResult,
   DeviceSms,
   RuntimePermissionsResult,
+  SentRow,
   SimInfo,
   SmsModule,
 } from './src/types';
@@ -48,7 +50,8 @@ interface NativePawketSms {
   requestRuntimePermissions(): Promise<RuntimePermissionsResult>;
   hasPermissions(): Promise<boolean>;
   getMessages(options: { sinceDate: number; beforeDate: number; limit: number }): Promise<DeviceSms[]>;
-  sendSms(address: string, body: string, subId: number): Promise<void>;
+  sendSms(address: string, body: string, subId: number): Promise<SentRow | null>;
+  listContacts(): Promise<Contact[]>;
   retrySms(messageId: string): Promise<boolean>;
   markThreadRead(threadId: string): Promise<void>;
   deleteMessages(ids: string[]): Promise<number>;
@@ -114,8 +117,9 @@ const Sms: SmsModule & SmsModuleExtras = {
 
   sendSms: async (address, body, subId) => {
     if (!native) throw new Error('SMS is not available on this platform');
-    await native.sendSms(address, body, Number.isInteger(subId) ? subId : -1);
+    return native.sendSms(address, body, Number.isInteger(subId) ? subId : -1);
   },
+  listContacts: async () => (native ? native.listContacts() : []),
   retrySms: async (messageId) => {
     if (!native) throw new Error('SMS is not available on this platform');
     return native.retrySms(String(messageId));

@@ -40,7 +40,22 @@ export type RuntimePermissionsResult = Record<PermissionGroup, PermissionState>;
  */
 export type DefaultSmsResult = 'granted' | 'denied' | 'unavailable';
 
+export interface Contact {
+  name: string;
+  number: string;
+}
+
+/** The row the system store created for a sent message. */
+export interface SentRow {
+  id: string;
+  threadId: string;
+  address: string;
+  date: number;
+  subId: number;
+}
+
 export interface SmsModule {
+  listContacts(): Promise<Contact[]>;
   isAvailable(): boolean;
   isDefaultSmsApp(): Promise<boolean>;
   /** Older form of requestDefaultSmsAppDetailed(): true only when granted. */
@@ -60,7 +75,7 @@ export interface SmsModule {
   openAppDetails(): Promise<void>;
   /** newest first; sinceDate exclusive (0 = all); paginate with beforeDate (0 = none) */
   getMessages(options: { sinceDate: number; beforeDate: number; limit: number }): Promise<DeviceSms[]>;
-  sendSms(address: string, body: string, subId: number): Promise<void>;
+  sendSms(address: string, body: string, subId: number): Promise<SentRow | null>;
   /** Safely retries a failed outgoing SMS row (reuses the same row, no duplicates). */
   retrySms?(messageId: string): Promise<boolean>;
   markThreadRead(threadId: string): Promise<void>;

@@ -10,7 +10,7 @@ export type TabParamList = {
 
 export type RootStackParamList = {
   Tabs: NavigatorScreenParams<TabParamList> | undefined;
-  Thread: { key: string; address?: string; name?: string; highlightMessageId?: string; searchQuery?: string };
+  Thread: { draft?: string; key: string; address?: string; name?: string; highlightMessageId?: string; searchQuery?: string };
   Compose: { address?: string; body?: string } | undefined;
   Search: { threadKey?: string; threadName?: string } | undefined;
   Statement: { accountKey: string };

@@ -1413,13 +1413,14 @@ export function checkBudgetAlerts(now = Date.now()): Promise<void> {
 
 // ---------- compose helpers ----------
 
-export async function phoneThreads(q: string): Promise<ThreadRow[]> {
+export async function phoneThreads(q: string, limit = 20): Promise<ThreadRow[]> {
   const like = likeArg(q.trim());
   return db().getAllAsync<ThreadRow>(
     `${THREAD_SELECT} WHERE t.is_phone = 1 AND (COALESCE(c.name, t.sender_name) LIKE ? ESCAPE '\\' OR t.address LIKE ? ESCAPE '\\')
-     ORDER BY t.last_date DESC LIMIT 20`,
+     ORDER BY t.last_date DESC LIMIT ?`,
     like,
     like,
+    limit,
   );
 }
 

@@ -172,13 +172,15 @@ class PawketSmsModule : Module() {
     AsyncFunction("sendSms") { address: String, body: String, subId: Int ->
       if (!granted(Manifest.permission.SEND_SMS)) throw CodedException("E_PERMISSION", "SEND_SMS not granted", null)
       try {
-        SmsSender.send(context, address, body, subId)
+        val row = SmsSender.send(context, address, body, subId)?.let { SmsStore.byUri(context, it) }
+        return@AsyncFunction row?.let {
+          mapOf("id" to it.id.toString(), "threadId" to it.threadId.toString(), "address" to it.address, "date" to it.date.toDouble(), "subId" to it.subId)
+        }
       } catch (e: IllegalArgumentException) {
         throw CodedException("E_INVALID", e.message ?: "invalid message", e)
       } catch (e: Exception) {
         throw CodedException("E_SEND", e.message ?: "send failed", e)
       }
-      Unit
     }
 
     AsyncFunction("retrySms") { messageId: String ->
@@ -233,6 +235,24 @@ class PawketSmsModule : Module() {
       out
     }
 
+    /** Every phone number in the phone book, from all synced accounts. */
+    AsyncFunction("listContacts") {
+      val out = ArrayList<Map<String, String>>()
+      if (granted(Manifest.permission.READ_CONTACTS)) {
+        val phone = android.provider.ContactsContract.CommonDataKinds.Phone
+        context.contentResolver.query(
+          phone.CONTENT_URI, arrayOf(phone.DISPLAY_NAME, phone.NUMBER), null, null, "${phone.DISPLAY_NAME} COLLATE LOCALIZED ASC"
+        )?.use { c ->
+          while (c.moveToNext()) {
+            val name = c.getString(0) ?: continue
+            val number = c.getString(1) ?: continue
+            out += mapOf("name" to name, "number" to number)
+          }
+        }
+      }
+      out
+    }
+
     AsyncFunction("setBlockedSenders") { addresses: List<String> ->
       BlockList.set(context, addresses)
     }
@@ -282,7 +302,9 @@ class PawketSmsModule : Module() {
     return list.toTypedArray()
   }
 
-  private fun hasAll(): Boolean = requiredPermissions().all { granted(it) }
+  /** What the app cannot work without. Contacts, phone and notifications only add detail. */
+  private fun hasAll(): Boolean =
+    listOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS).all { granted(it) }
 
   private fun startRoleRequest(promise: Promise, detailed: Boolean) {
     val ctx = context

@@ -62,10 +62,11 @@ export const native = {
     return Sms.getMessages(options);
   },
   /** Throws on failure or when unavailable. */
-  async sendSms(address: string, body: string, subId: number): Promise<void> {
+  async sendSms(address: string, body: string, subId: number) {
     if (!smsAvailable()) throw new AndroidOnlyError('Sending SMS');
-    await Sms.sendSms(address, body, subId);
+    return Sms.sendSms(address, body, subId);
   },
+  listContacts: () => guard<Array<{ name: string; number: string }>>([], () => Sms.listContacts()),
   /** Safely retries a failed outgoing SMS row (reuses the same system row). */
   async retrySms(messageId: string): Promise<boolean> {
     if (!smsAvailable()) throw new AndroidOnlyError('Retrying SMS');

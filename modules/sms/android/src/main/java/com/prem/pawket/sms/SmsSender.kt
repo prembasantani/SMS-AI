@@ -144,12 +144,18 @@ object SmsSender {
     }
   }
 
+  /** Carriers reject a country code without "+": 919876543210 -> +919876543210. */
+  internal fun dialable(address: String): String {
+    val a = address.trim()
+    return if (Regex("91[6-9]\\d{9}").matches(a)) "+$a" else a
+  }
+
   /**
    * Queues an SMS with both sent and delivery PendingIntents. While default app we store it
    * ourselves: OUTBOX now (STATUS_PENDING), then SENT/FAILED and DELIVERED from callbacks.
    */
   fun send(context: Context, address: String, body: String, subId: Int): Uri? {
-    val to = address.trim()
+    val to = dialable(address)
     require(to.isNotEmpty()) { "address is empty" }
     require(body.isNotEmpty()) { "body is empty" }
     val app = context.applicationContext

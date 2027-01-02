@@ -153,7 +153,7 @@ export function SearchScreen({ navigation, route }: RootProps<'Search'>) {
               style={[styles.fChip, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}
             >
               <Ionicons name="chatbubble-outline" size={14} color={colors.onPrimarySoft} style={{ marginRight: 5 }} />
-              <Text style={{ color: colors.onPrimarySoft, fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
+              <Text style={{ color: colors.onPrimarySoft, fontSize: 12, fontWeight: '700', flexShrink: 1 }} numberOfLines={1}>
                 {scopeThread.name}
               </Text>
               <Ionicons name="close" size={14} color={colors.onPrimarySoft} style={{ marginLeft: 4 }} />

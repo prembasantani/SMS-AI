@@ -17,6 +17,13 @@ const LABELS: Record<string, string> = {
 export function SyncBanner() {
   const s = useSyncState();
   const { colors } = useTheme();
+  if (s.phase === 'idle' && s.error) {
+    return (
+      <View style={[styles.wrap, { backgroundColor: colors.dangerSoft }]} testID="sync-error" accessibilityLiveRegion="polite">
+        <Text style={{ color: colors.text, fontSize: 13 }}>Couldn’t read new messages: {s.error}</Text>
+      </View>
+    );
+  }
   if (s.phase === 'idle' || (s.phase === 'incremental' && s.processed === 0)) return null;
   const label = LABELS[s.phase] ?? 'Syncing';
   const count = s.total ? `${s.processed.toLocaleString()} of ${s.total.toLocaleString()}` : `${s.processed.toLocaleString()} messages`;
